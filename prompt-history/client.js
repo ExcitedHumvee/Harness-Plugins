@@ -39,8 +39,22 @@ window.__ModuleLoader__.load({
 
     /** The shell's Lexical binding marks the composer root with this attribute. */
     const COMPOSER_SELECTOR = '[data-composer-input]';
+    /**
+     * The command-chip decorator a claimed draft carries. A claim is a structured
+     * node, not text: `setDraft` takes plain text and would replace the chip with
+     * the recalled line, silently leaving command mode with the chip gone.
+     */
+    const COMMAND_CHIP_SELECTOR = '[data-composer-command]';
     /** An open slash/mention popup; while it is up, the arrow keys belong to it. */
     const TRIGGER_MENU_SELECTOR = '[data-trigger-menu]';
+    /**
+     * Input phases in which the composer holds a submission and refuses draft
+     * edits. This is the shell's own `frozen()` set (`InputState.phase`): while
+     * an ordinary message waits for the Host (`sending`) the draft it carries is
+     * still being committed, so writing a recall into it both loses the send and
+     * strands the recalled text in the box.
+     */
+    const FROZEN_PHASES = new Set(['adjudicating', 'submitting', 'sending']);
     /** Longest history this session editor will walk. */
     const MAX_ENTRIES = 200;
     /** Stable empty list for the selector, so an absent Chat target costs no renders. */
@@ -295,8 +309,12 @@ window.__ModuleLoader__.load({
           // A slash/mention popup is open: its own arbitration owns the arrows.
           if (document.querySelector(TRIGGER_MENU_SELECTOR) !== null) return;
 
-          // The composer is locked while it adjudicates or submits.
-          if (phaseRef.current === 'adjudicating' || phaseRef.current === 'submitting') return;
+          // The composer is locked while it adjudicates, submits, or sends.
+          if (FROZEN_PHASES.has(phaseRef.current)) return;
+
+          // A claimed command is a chip this editor cannot write; a plain-text
+          // recall would destroy it instead of stepping through history.
+          if (root.querySelector(COMMAND_CHIP_SELECTOR) !== null) return;
 
           const current = actionsRef.current;
           if (current === null || current === undefined || typeof current.setDraft !== 'function') return;

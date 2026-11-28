@@ -28,8 +28,12 @@ in the box.
 
 While a slash-command or `@`-mention menu is open, the arrows belong to the menu,
 so recall stays out of the way. The same is true while the composer is locked by
-a submission, during IME composition, and for the modified chords
-(<kbd>Shift</kbd>, <kbd>Alt</kbd>, <kbd>Ctrl</kbd>, or <kbd>Cmd</kbd>).
+a submission — the shell's `adjudicating`, `submitting`, and `sending` phases all
+keep the arrows — and while a claimed command chip (`/goal` and friends) sits in
+the box: a chip is a structured node, not text, so writing a recalled line over
+it would silently leave command mode. IME composition and the modified chords
+(<kbd>Shift</kbd>, <kbd>Alt</kbd>, <kbd>Ctrl</kbd>, or <kbd>Cmd</kbd>) are left
+to the editor too.
 
 ## What counts as history
 

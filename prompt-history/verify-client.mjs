@@ -125,6 +125,8 @@ let menuOpen = false;
 const keyListeners = new Set();
 /** What `caretAtStart` should answer for the next handler call. */
 const caret = { collapsed: true, inside: true, atStart: true };
+/** Whether the composer currently holds a claimed command chip. */
+let chipPresent = false;
 
 class FakeElement {}
 
@@ -136,6 +138,11 @@ const composer = new FakeElement();
 composer.isContentEditable = true;
 composer.closest = (selector) => (selector === '[data-composer-input]' ? composer : null);
 composer.contains = (node) => node === composerNode;
+/**
+ * A claimed command renders a decorator node; the guard asks the composer root
+ * whether one is present. Default: no chip (an ordinary draft).
+ */
+composer.querySelector = (selector) => (chipPresent && selector === '[data-composer-command]' ? {} : null);
 composer.ownerDocument = {
   createRange: () => ({
     setStart() {},
@@ -275,6 +282,7 @@ function mount(options = {}) {
   caret.inside = true;
   caret.atStart = true;
   menuOpen = false;
+  chipPresent = false;
   const props = {
     session: { pendingSubmissions: options.pending ?? [] },
     input: { draft: box.draft, phase: options.phase ?? 'plain', queue: options.queue ?? [] },
@@ -554,6 +562,25 @@ console.log('3. composer key handling');
   props = mount({ nodes, draft: '', phase: 'submitting' });
   event = press('ArrowUp');
   check('a locked composer keeps the arrow', writes().length === 0 && !event.defaultPrevented);
+
+  // `sending` is frozen too: the draft the Host is committing must not be
+  // rewritten, or the send is lost and the recall is stranded in the box.
+  for (const phase of ['adjudicating', 'submitting', 'sending']) {
+    mount({ nodes, draft: '', phase });
+    event = press('ArrowUp');
+    check(`the ${phase} phase keeps the arrow`, writes().length === 0 && !event.defaultPrevented);
+  }
+
+  // A claimed command is a chip, not text; a plain-text recall would destroy it.
+  mount({ nodes, draft: '/goal ' });
+  chipPresent = true;
+  event = press('ArrowUp');
+  check('a claimed command chip keeps the arrow', writes().length === 0 && !event.defaultPrevented);
+  caret.atStart = false;
+  event = press('ArrowUp');
+  check('a claimed chip keeps Up even when recall is already active', writes().length === 0 && !event.defaultPrevented);
+  chipPresent = false;
+  caret.atStart = true;
 
   composer.isContentEditable = false;
   event = press('ArrowUp');
