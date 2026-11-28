@@ -208,6 +208,48 @@ window.__ModuleLoader__.load({
 
     // ── history plumbing ────────────────────────────────────────────────────
     /**
+     * Whether the composer still holds exactly the text this plugin recalled.
+     *
+     * Used to tell the plugin's own trigger popup apart from one the user opened.
+     * Recalling a line such as `@notes` or `/goal x` makes the shell raise its
+     * slash/mention menu afterwards; without this test the menu guard would treat
+     * that popup as the user's and swallow every later arrow, stranding the box on
+     * one entry. A user edit changes the draft, so the exception cannot leak into
+     * ordinary typing.
+     *
+     * The trailing whitespace the editor adds on its own is ignored, but nothing
+     * more: a space the user types after a recalled `@notes` is also trailing
+     * whitespace, and tolerating it would keep the plugin claiming ownership of a
+     * popup that is now the user's (the README's promise that typing hands the
+     * menu back has to hold for a space too). So the comparison strips only the
+     * editor's own trailing block separator — a newline ending a paragraph the
+     * Lexical binding appends — never spaces or tabs.
+     *
+     * @param root - the composer contenteditable element.
+     * @param recalled - the text the plugin last wrote, or null.
+     * @returns whether the box is untouched since that recall.
+     */
+    function holdsRecalled(root, recalled) {
+      if (typeof recalled !== 'string') return false;
+      const current = typeof root.innerText === 'string' ? root.innerText : '';
+      return stripEditorTail(current) === stripEditorTail(recalled);
+    }
+
+    /**
+     * Drop the trailing newline the editor adds after a paragraph.
+     *
+     * Compares the draft as the editor reports it against the text this plugin
+     * wrote. Only `\n` is stripped: spaces and tabs are the user's, and treating
+     * them as noise would let a typed space keep a user-opened menu locked out.
+     *
+     * @param text - draft text.
+     * @returns the text without its trailing line separators.
+     */
+    function stripEditorTail(text) {
+      return text.replace(/\n+$/, '');
+    }
+
+    /**
      * Local submissions not durable yet, newest after the conversation nodes.
      *
      * @param props - the dock entry's props.
@@ -277,6 +319,12 @@ window.__ModuleLoader__.load({
       const entriesRef = react.useRef(entries);
       const actionsRef = react.useRef(actions);
       const wasEmptyRef = react.useRef(draft === '');
+      /**
+       * The text this plugin last wrote into the box. While the box still holds
+       * exactly that text, a trigger popup can only be the consequence of the
+       * recall, never something the user opened. See the key handler.
+       */
+      const recalledTextRef = react.useRef(null);
 
       react.useEffect(() => {
         draftRef.current = draft;
@@ -307,7 +355,15 @@ window.__ModuleLoader__.load({
           if (root === null || root.isContentEditable !== true) return;
 
           // A slash/mention popup is open: its own arbitration owns the arrows.
-          if (document.querySelector(TRIGGER_MENU_SELECTOR) !== null) return;
+          // Exception: the popup raised by this plugin's own recall. Recalling an
+          // entry that contains a trigger (`@notes`, `/goal`) makes the shell open
+          // its menu; treating that menu as the user's would wedge history for the
+          // rest of the session — the write raises the menu, this guard then
+          // swallows every arrow, and the box is stuck on that one entry. The box
+          // still holding exactly the text this plugin wrote proves the popup is
+          // ours: any user edit changes the draft and hands control back.
+          const menu = document.querySelector(TRIGGER_MENU_SELECTOR);
+          if (menu !== null && !holdsRecalled(root, recalledTextRef.current)) return;
 
           // The composer is locked while it adjudicates, submits, or sends.
           if (FROZEN_PHASES.has(phaseRef.current)) return;
@@ -330,7 +386,16 @@ window.__ModuleLoader__.load({
           if (step === null) return;
 
           navRef.current = step.nav;
-          if (step.text !== null) current.setDraft(step.text);
+          if (step.text !== null) {
+            current.setDraft(step.text);
+            recalledTextRef.current = step.text;
+          }
+          // `step.text === null` means Up at the oldest entry: nothing is written,
+          // so the box still holds the line the plugin recalled and the popup that
+          // line raised is still up. The ownership claim deliberately survives —
+          // dropping it here would hand the arrows back to a menu the plugin itself
+          // opened, swallowing Down as well and leaving Esc as the only way out.
+          // `holdsRecalled` releases the claim as soon as the user edits the draft.
           event.preventDefault();
           event.stopPropagation();
         };

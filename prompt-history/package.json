@@ -1,6 +1,6 @@
 {
   "name": "dsh-prompt-history",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Terminal-style prompt history in the message composer: Up and Down at the start of the line (or in an empty box) cycle through the prompts and slash commands you already sent in this session",
   "type": "module",

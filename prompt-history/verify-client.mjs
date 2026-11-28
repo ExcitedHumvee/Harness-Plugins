@@ -143,6 +143,8 @@ composer.contains = (node) => node === composerNode;
  * whether one is present. Default: no chip (an ordinary draft).
  */
 composer.querySelector = (selector) => (chipPresent && selector === '[data-composer-command]' ? {} : null);
+/** The text the stub composer holds; the owned-popup guard reads `innerText`. */
+composer.innerText = '';
 composer.ownerDocument = {
   createRange: () => ({
     setStart() {},
@@ -555,6 +557,118 @@ console.log('3. composer key handling');
   event = press('ArrowUp');
   check('an open slash/mention menu keeps the arrows', writes().length === 0 && !event.defaultPrevented);
   menuOpen = false;
+
+  // A popup raised by this plugin's own recall must not wedge history. The box
+  // holds exactly the recalled line, so the popup is ours and the next arrow may
+  // step through it; once the draft differs the popup is the user's again.
+  const recalledText = 'mail @team';
+  const typedNodes = [
+    { kind: 'user', seq: 1, content: [{ type: 'text', text: 'one' }] },
+    { kind: 'user', seq: 2, content: [{ type: 'text', text: recalledText }] },
+  ];
+  props = mount({ nodes: typedNodes, draft: '' });
+  press('ArrowUp');                       // recalls the @-line, which raises the menu
+  composer.innerText = recalledText;      // the box now holds the recalled line
+  commitDraft(props, recalledText);
+  menuOpen = true;                        // the shell's popup, caused by that write
+  const writesBefore = writes().length;
+  event = press('ArrowUp');
+  check(
+    'the recall that raised a trigger menu can still step back',
+    writes().at(-1) === 'one' && event.defaultPrevented,
+    JSON.stringify(writes()),
+  );
+  check('the owned-popup exception writes exactly once', writes().length === writesBefore + 1);
+
+  menuOpen = true;
+  // The stub reads `innerText` in the plugin, so the edit has to land there. The
+  // earlier version of this case wrote `textContent`, which the guard never reads:
+  // the assertion then passed only because the last write was a different string,
+  // and deleting the edit line left every check green.
+  composer.innerText = recalledText + ' edited by the user';
+  event = press('ArrowUp');
+  check(
+    'a popup is authoritative again once the user edits the recalled line',
+    writes().length === writesBefore + 1 && !event.defaultPrevented,
+  );
+
+  // A space the user types is an edit, not editor noise. Trailing-whitespace
+  // tolerance would keep the plugin claiming a menu that is now the user's, and
+  // the README promises typing hands the keys back. This has to be its own mount
+  // with a second, older entry behind it: at the oldest entry both behaviours
+  // write nothing, so the assertion would pass either way and prove nothing.
+  menuOpen = false;
+  composer.innerText = '';
+  props = mount({ nodes: typedNodes, draft: '' });
+  press('ArrowUp');                       // recalls the @-line, raising the menu
+  composer.innerText = recalledText;
+  commitDraft(props, recalledText);
+  menuOpen = true;
+  composer.innerText = recalledText + ' ';   // the user types one space
+  const beforeSpace = writes().length;
+  event = press('ArrowUp');
+  check(
+    'a single typed space hands the menu back',
+    writes().length === beforeSpace && !event.defaultPrevented,
+    JSON.stringify(writes().slice(beforeSpace)),
+  );
+  composer.innerText = '';
+  menuOpen = false;
+
+  // The editor appends its own paragraph newline; that one is not a user edit.
+  // A fresh mount, because the sequence above already walked to the oldest entry
+  // and Up there legitimately writes nothing.
+  menuOpen = false;
+  composer.innerText = '';
+  props = mount({ nodes: typedNodes, draft: '' });
+  press('ArrowUp');                       // recalls the @-line
+  menuOpen = true;
+  composer.innerText = recalledText + '\n';
+  commitDraft(props, recalledText);
+  event = press('ArrowUp');
+  check(
+    'the editor’s trailing newline does not hand the menu back',
+    writes().at(-1) === 'one' && event.defaultPrevented,
+    JSON.stringify(writes()),
+  );
+  composer.innerText = '';
+  menuOpen = false;
+
+  // The window between stopping at the oldest entry and the user editing is where
+  // the wedge used to move to: no write happens there, so an implementation that
+  // dropped its ownership claim at that point handed the arrows back to its own
+  // popup and swallowed Down as well, leaving Esc as the only escape.
+  menuOpen = false;
+  props = mount({ nodes: typedNodes, draft: '' });
+  press('ArrowUp');                       // recalls the @-line and raises the menu
+  composer.innerText = recalledText;
+  commitDraft(props, recalledText);
+  menuOpen = true;
+  const beforeOldest = writes().length;
+  press('ArrowUp');                       // steps back to the older entry
+  composer.innerText = 'one';
+  commitDraft(props, 'one');
+  event = press('ArrowUp');               // oldest entry: consumes the key, writes nothing
+  check(
+    'the oldest entry consumes Up without writing',
+    writes().length === beforeOldest + 1 && event.defaultPrevented,
+  );
+  // The older entry raises no trigger, so put the popup back up deliberately: the
+  // box still holds a line this plugin wrote, so the claim must survive and Down
+  // must still step forward instead of being handed to the menu.
+  menuOpen = true;
+  event = press('ArrowDown');
+  check(
+    'Down still walks forward after stopping at the oldest entry',
+    writes().at(-1) === recalledText && event.defaultPrevented,
+    JSON.stringify(writes()),
+  );
+  composer.innerText = '';
+  menuOpen = false;
+
+  // A fresh mount so the recall state from the block above cannot leak into
+  // the guards that follow.
+  props = mount({ nodes, draft: '' });
 
   event = press('ArrowUp', { isComposing: true });
   check('an IME composition keeps the arrow', writes().length === 0 && !event.defaultPrevented);

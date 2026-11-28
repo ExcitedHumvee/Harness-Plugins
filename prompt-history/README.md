@@ -35,6 +35,19 @@ it would silently leave command mode. IME composition and the modified chords
 (<kbd>Shift</kbd>, <kbd>Alt</kbd>, <kbd>Ctrl</kbd>, or <kbd>Cmd</kbd>) are left
 to the editor too.
 
+One exception matters in practice: an entry that itself contains a trigger, such
+as `@notes` or `/goal ship it`, makes the shell open its menu the moment it is
+recalled. That popup belongs to the recall — treating it as the user's would stop
+history dead on that entry, with every later <kbd>↑</kbd> swallowed by the menu
+guard. So recall keeps the arrows for as long as the box still holds the line it
+just wrote: the plugin compares the draft it sees against that line, ignoring only
+the paragraph newline the editor itself appends. Type anything — including a
+single space — and the draft no longer matches, the popup becomes yours again and
+the arrows go back to it. That also holds at the oldest entry, where <kbd>↑</kbd>
+writes nothing: the box still holds the recalled line, so the popup is still the
+plugin's and <kbd>↓</kbd> keeps working instead of being swallowed. <kbd>Esc</kbd>
+closes the menu at any time.
+
 ## What counts as history
 
 - Messages you sent in this session.
