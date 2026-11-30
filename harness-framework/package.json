@@ -1,0 +1,27 @@
+{
+  "name": "dsh-plugin-harness",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Boot a throwaway DeepSeek Harness instance per plugin test run, drive it in a real browser, and report honestly",
+  "type": "module",
+  "main": "run.mjs",
+  "bin": {
+    "dsh-plugin-harness": "./run.mjs"
+  },
+  "scripts": {
+    "doctor": "node run.mjs --doctor",
+    "test": "node run.mjs --all"
+  },
+  "peerDependencies": {
+    "playwright-core": ">=1"
+  },
+  "peerDependenciesMeta": {
+    "playwright-core": {
+      "optional": true
+    }
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "playwright-core": "^1.65.1"
+  }
+}

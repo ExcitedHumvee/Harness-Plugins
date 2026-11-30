@@ -1,0 +1,6 @@
+# Instances and artifacts created by a run. Each holds a throwaway $DSH_HOME.
+.harness-runs/
+
+# Installed on purpose by the operator (see README "One-time setup"):
+# playwright-core is a dev dependency, not vendored.
+node_modules/

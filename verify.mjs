@@ -1,7 +1,7 @@
 /**
  * Check everything in this repository, end to end.
  *
- * Six questions, asked in order:
+ * Seven questions, asked in order:
  *
  *   1. Does every script here parse?
  *   2. Does every plugin package satisfy the bundle contract DSH installs from?
@@ -16,6 +16,10 @@
  *   6. Is every plugin installed into the DSH profile, and does the `--wire`
  *      patch-layer writer produce a layer that parses? (`install.mjs --check`,
  *      then `scripts/check-wire-patch.mjs`)
+ *   7. Does every plugin's browser-test suite load, and does it declare valid
+ *      rounds? (`scripts/check-suites.mjs`). This is the *static* half of
+ *      `harness-framework`: it needs no DSH, no browser, and no credential, so it
+ *      runs on a fresh clone. The dynamic half is `node harness-framework/run.mjs`.
  *
  * Steps 5 and 6 read the machine, not just the checkout, so a failure there means
  * "not installed here (yet)" rather than "bad code". Step 4 needs the patcher's
@@ -79,7 +83,7 @@ function run(script, args = []) {
 /** @type {{label: string, ok: boolean}[]} */
 const results = [];
 
-console.log('1/6  syntax');
+console.log('1/7  syntax');
 {
   const files = scriptFiles();
   let bad = 0;
@@ -96,21 +100,21 @@ console.log('1/6  syntax');
 }
 
 console.log('');
-console.log('2/6  bundle contract');
+console.log('2/7  bundle contract');
 {
   const ok = run(join(here, 'scripts', 'check-packages.mjs'));
   results.push({ label: 'every plugin package is installable as a bundle', ok });
 }
 
 console.log('');
-console.log('3/6  sound-alerts behaviour');
+console.log('3/7  sound-alerts behaviour');
 {
   const ok = run(join(here, 'sound-alerts', 'verify-client.mjs'));
   results.push({ label: 'sound-alerts client behaviour', ok });
 }
 
 console.log('');
-console.log('4/6  rebrand host plugin behaviour');
+console.log('4/7  rebrand host plugin behaviour');
 {
   // The patcher's own pre-patch backup is a pristine frontend, which is exactly
   // what the harness needs as input. Reassemble a dist/ from it in a temp dir.
@@ -165,14 +169,14 @@ console.log('4/6  rebrand host plugin behaviour');
 }
 
 console.log('');
-console.log('5/6  rebrand in effect');
+console.log('5/7  rebrand in effect');
 {
   const ok = run(join(here, 'rebrand', 'apply-rebrand.mjs'), ['--check']);
   results.push({ label: 'frontend rebrand applied and verified', ok });
 }
 
 console.log('');
-console.log('6/6  profile installation');
+console.log('6/7  profile installation');
 {
   // The `--wire` patch-layer writer first: it is the one part of installing that
   // is pure file surgery, and getting it wrong produces a profile that will not
@@ -182,6 +186,13 @@ console.log('6/6  profile installation');
 
   const ok = run(join(here, 'install.mjs'), ['--check']);
   results.push({ label: 'plugins installed into the DSH profile', ok });
+}
+
+console.log('');
+console.log('7/7  plugin test suites');
+{
+  const ok = run(join(here, 'scripts', 'check-suites.mjs'));
+  results.push({ label: 'every plugin suite loads and declares valid rounds', ok });
 }
 
 const failed = results.filter((entry) => !entry.ok);

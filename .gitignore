@@ -15,3 +15,5 @@ rebrand/lib/backups/
 .DS_Store
 Thumbs.db
 desktop.ini
+.harness-runs/
+.harness/key
