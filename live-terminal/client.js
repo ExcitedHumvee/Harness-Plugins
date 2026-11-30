@@ -221,6 +221,133 @@ window.__ModuleLoader__.load({
         : `${minutes}:${pad(seconds)}.${tenths}`;
     }
 
+    /**
+     * Choose which side of the row a hover popup opens on.
+     *
+     * Both popups used to open downward unconditionally
+     * (`top: calc(100% + 6px)`), which is fine in the middle of a conversation
+     * and wrong at either edge: the newest command sits near the bottom of the
+     * transcript's scroll clip while it runs, and the docked window is pinned
+     * just above the composer, so a downward popup there is cut off by whatever
+     * contains it. A popup flipped upward at the top edge would fail the same
+     * way, so the side is chosen from the space the popup actually has.
+     *
+     * CSS cannot measure this (the container is a scroll box the popup does not
+     * observe), so the measurement happens on open, before the popup is painted:
+     * the popup is always laid out but `visibility: hidden`, so its height can
+     * be read and the side chosen in the same frame, then `data-visible` reveals
+     * it. The decision therefore costs no flash of the wrong side.
+     *
+     * @param wrap - the row that owns the popup.
+     * @param popup - the popup element to place.
+     */
+    function placePopup(wrap, popup) {
+      const row = wrap.getBoundingClientRect();
+      const container = popup.offsetParent ?? document.documentElement;
+      const containerRect = container.getBoundingClientRect();
+      // Room is measured against the popup's own containing block, not the
+      // viewport: the transcript is a scrolled box whose top sits below the
+      // shell's header, so using viewport coordinates let an upward popup
+      // overhang the clip by the height of that header.
+      const ceiling = Math.max(0, containerRect.top);
+      const viewportBottom = Math.min(window.innerHeight, containerRect.bottom);
+
+      // The composer is an overlay pinned over the bottom of the column, so the
+      // usable space is not the viewport: a popup opened into the composer's
+      // band is painted but unreadable (and the row under it is not even
+      // hoverable). The composer *card* is the real floor — the seat element
+      // also wraps this plugin's own dock, so measuring against it would make
+      // the window's popup believe it had no room at all.
+      const composer = document.querySelector('[data-composer-card]');
+      const composerTop = composer === null ? Number.POSITIVE_INFINITY : composer.getBoundingClientRect().top;
+      const floor = Math.min(viewportBottom, composerTop - 6);
+
+      // Measure with the final width before choosing a side. The popup is laid
+      // out (visibility hidden) at this point, so this costs no paint.
+      popup.style.maxWidth = `${Math.max(240, Math.min(720, window.innerWidth - row.left - 16))}px`;
+      const height = popup.getBoundingClientRect().height;
+
+      const below = floor - row.bottom;
+      const above = row.top - ceiling;
+      const needs = height + 6;
+      let side;
+      if (below >= needs) side = 'below';
+      else if (above >= needs) side = 'above';
+      // Neither side fits: take the larger one and let max-height scroll it.
+      else side = below >= above ? 'below' : 'above';
+
+      // Cap the height to the space on the chosen side so the popup never
+      // extends past the floor or past the containing block's top edge; longer
+      // text scrolls inside it rather than overhanging.
+      const room = side === 'below' ? below : above;
+      // Never exceed the room that actually exists: a floor here would push the
+      // popup back out of its clip on a very short viewport, which is the bug
+      // this whole measurement exists to prevent.
+      const cap = Math.min(window.innerHeight * 0.4, room - 6);
+      popup.style.maxHeight = `${Math.max(40, cap)}px`;
+
+      popup.setAttribute('data-placed', side);
+      popup.setAttribute('data-visible', 'true');
+    }
+
+    /**
+     * Wire one row's hover/focus popup.
+     *
+     * Pointer entry opens it, focus opens it (keyboard users get the same text
+     * through `aria-describedby`), and leaving or blurring closes it. Placement
+     * is measured on every open rather than cached, because a row can be
+     * scrolled from the middle of the transcript to its bottom edge while the
+     * pointer is already on it.
+     *
+     * @param wrapRef - ref to the row that owns the popup.
+     * @returns handlers to spread onto that row.
+     */
+    function usePopupHandlers(wrapRef) {
+      const popupOf = () => {
+        const wrap = wrapRef.current;
+        return wrap === null || wrap === undefined ? null : { wrap, popup: wrap.querySelector('[data-popup]') };
+      };
+      const show = () => {
+        const found = popupOf();
+        if (found?.popup !== null && found?.popup !== undefined) placePopup(found.wrap, found.popup);
+      };
+      /**
+       * Close on leave, unless the pointer is still on the row.
+       *
+       * The conversation re-renders underneath a resting pointer — the shell
+       * expands the turn that just finished, growing the transcript by ~90px —
+       * and that moves the row out from under the mouse. The browser reports a
+       * leave even though the user never moved, so an unconditional close makes
+       * the popup flicker off while it is being read. Re-check on the next
+       * frame, by which time layout is settled and `:hover` is accurate.
+       */
+      const hide = () => {
+        const found = popupOf();
+        if (found === null || found.popup === null || found.popup === undefined) return;
+        window.requestAnimationFrame(() => {
+          const still = popupOf();
+          if (still !== null && still.wrap.isConnected === true && still.wrap.matches(':hover')) return;
+          if (found.popup !== null && found.popup !== undefined) clearPopup(found.popup);
+        });
+      };
+      return {
+        onPointerEnter: show,
+        onPointerLeave: hide,
+        onFocus: show,
+        onBlur: (event) => {
+          // Focus moving between the row's own children is not a close.
+          if (event.currentTarget.contains(event.relatedTarget)) return;
+          hide();
+        },
+      };
+    }
+
+    /** Hide a popup and forget its placement, so the next open measures fresh. */
+    function clearPopup(popup) {
+      popup.removeAttribute('data-visible');
+      popup.removeAttribute('data-placed');
+    }
+
     /** Map a host job status onto the window's status vocabulary. */
     function statusKey(record) {
       if (record === null) return 'idle';
@@ -253,8 +380,10 @@ window.__ModuleLoader__.load({
 .dsh-lt__cmdWrap{position:relative;flex:1;min-width:0;display:flex;align-items:center}
 .dsh-lt__cmd{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--dsw-alias-label-primary)}
 .dsh-lt__cmd::before{content:"$ ";color:var(--dsw-alias-label-tertiary)}
-.dsh-lt__cmdTip{position:absolute;left:0;top:calc(100% + 6px);z-index:70;box-sizing:border-box;max-width:min(760px,80vw);width:max-content;padding:6px 8px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l1);background-color:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;opacity:0;visibility:hidden;pointer-events:none}
-.dsh-lt__cmdWrap:hover .dsh-lt__cmdTip,.dsh-lt__cmdWrap:focus-within .dsh-lt__cmdTip{opacity:1;visibility:visible}
+.dsh-lt__cmdTip{position:absolute;left:0;z-index:70;box-sizing:border-box;max-width:min(760px,80vw);width:max-content;max-height:40vh;overflow:auto;padding:6px 8px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l1);background-color:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;opacity:0;visibility:hidden;pointer-events:none}
+.dsh-lt__cmdTip[data-placed=below]{top:calc(100% + 6px)}
+.dsh-lt__cmdTip[data-placed=above]{bottom:calc(100% + 6px)}
+.dsh-lt__cmdTip[data-visible=true]{opacity:1;visibility:visible;pointer-events:auto}
 .dsh-lt__meta{display:flex;align-items:center;gap:4px;flex:none}
 .dsh-lt__status{font-size:11px;line-height:16px;color:var(--dsw-alias-label-caption);white-space:nowrap}
 .dsh-lt__clock{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;font-size:12px;line-height:18px;padding:1px 6px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);white-space:nowrap}
@@ -289,9 +418,10 @@ window.__ModuleLoader__.load({
 .dsh-lt-run__cmd{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dsh-lt-run__cmd::before{content:"$ ";color:var(--dsw-alias-label-tertiary)}
 .dsh-lt-run__cmdWrap{position:relative;display:flex;align-items:center;flex:1;min-width:0}
-.dsh-lt-run__cmdTip{position:absolute;left:0;top:calc(100% + 6px);z-index:70;box-sizing:border-box;max-width:min(720px,70vw);width:max-content;max-height:40vh;overflow:auto;padding:6px 8px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l1);background-color:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;opacity:0;visibility:hidden;transition:none;pointer-events:none}
-.dsh-lt-run__cmdWrap:hover .dsh-lt-run__cmdTip,.dsh-lt-run__cmdWrap:focus-within .dsh-lt-run__cmdTip{opacity:1;visibility:visible}
-.dsh-lt-run__clock{flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;font-size:11px;color:var(--dsw-alias-label-primary)}
+.dsh-lt-run__cmdTip{position:absolute;left:0;z-index:70;box-sizing:border-box;max-width:min(720px,70vw);width:max-content;max-height:40vh;overflow:auto;padding:6px 8px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l1);background-color:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;opacity:0;visibility:hidden;transition:none;pointer-events:none}
+.dsh-lt-run__cmdTip[data-placed=below]{top:calc(100% + 6px)}
+.dsh-lt-run__cmdTip[data-placed=above]{bottom:calc(100% + 6px)}
+.dsh-lt-run__cmdTip[data-visible=true]{opacity:1;visibility:visible;pointer-events:auto}
 .dsh-lt-run__tag{flex:none;padding:0 5px;border-radius:4px;background:var(--dsw-alias-fill-l2,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-caption);font-size:10px;line-height:15px}
 .dsh-lt-run__out{margin:0;padding:8px 10px;border-top:.5px solid var(--dsw-alias-border-l1);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-primary);max-height:224px;overflow:auto}
 `;
@@ -582,16 +712,6 @@ window.__ModuleLoader__.load({
       const description = args === null ? undefined : args.text('description');
       const background = args !== null && args.value('run_in_background') === true;
 
-      const [elapsed, setElapsed] = react.useState(0);
-      const startedAt = react.useRef(null);
-
-      react.useEffect(() => {
-        if (!running) return undefined;
-        if (startedAt.current === null) startedAt.current = Date.now();
-        const id = window.setInterval(() => setElapsed(Date.now() - startedAt.current), 100);
-        return () => window.clearInterval(id);
-      }, [running]);
-
       const text = react.useMemo(() => {
         if (phase !== 'result' || !Array.isArray(block?.content)) return '';
         return block.content
@@ -612,6 +732,8 @@ window.__ModuleLoader__.load({
       const label = command ?? description ?? (hasOutput ? t('outputOnly') : t('runningCommand'));
       const tipId = `dsh-lt-run-tip-${props?.callId ?? 'x'}`;
       const failed = phase === 'result' && block?.isError === true;
+      const wrapRef = react.useRef(null);
+      const popupHandlers = usePopupHandlers(wrapRef);
 
       return h(
         'div',
@@ -628,7 +750,7 @@ window.__ModuleLoader__.load({
           // also appears in a popup on hover or keyboard focus.
           h(
             'span',
-            { className: 'dsh-lt-run__cmdWrap' },
+            { className: 'dsh-lt-run__cmdWrap', ref: wrapRef, ...popupHandlers },
             h(
               'span',
               {
@@ -639,11 +761,8 @@ window.__ModuleLoader__.load({
               },
               label,
             ),
-            h('span', { className: 'dsh-lt-run__cmdTip', id: tipId, role: 'tooltip' }, label),
+            h('span', { className: 'dsh-lt-run__cmdTip', id: tipId, role: 'tooltip', 'data-popup': '' }, label),
           ),
-          running && prefs.showClock !== false
-            ? h('span', { className: 'dsh-lt-run__clock' }, formatElapsed(elapsed))
-            : null,
           background ? h('span', { className: 'dsh-lt-run__tag' }, t('backgroundTag')) : null,
         ),
         hasOutput ? h('pre', { className: 'dsh-lt-run__out', dir: 'ltr' }, text.replace(/\n+$/, '')) : null,
@@ -733,6 +852,9 @@ window.__ModuleLoader__.load({
         return () => window.clearTimeout(id);
       }, [copied]);
 
+      const tipWrapRef = react.useRef(null);
+      const tipHandlers = usePopupHandlers(tipWrapRef);
+
       // A fresh command scrolls the output to its tail.
       const bodyRef = react.useRef(null);
       react.useEffect(() => {
@@ -796,7 +918,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-lt__dot', 'data-status': status, 'aria-hidden': 'true' }),
           h(
             'span',
-            { className: 'dsh-lt__cmdWrap' },
+            { className: 'dsh-lt__cmdWrap', ref: tipWrapRef, ...tipHandlers },
             h(
               'span',
               {
@@ -809,7 +931,7 @@ window.__ModuleLoader__.load({
             ),
             // The full command as a real popup: instant, wrapped, and capped to
             // the viewport, so a long command is readable on hover or focus.
-            h('span', { className: 'dsh-lt__cmdTip', id: commandTipId, role: 'tooltip' }, command),
+            h('span', { className: 'dsh-lt__cmdTip', id: commandTipId, role: 'tooltip', 'data-popup': '' }, command),
           ),
           h(
             'span',
@@ -898,6 +1020,12 @@ window.__ModuleLoader__.load({
           {
             name: 'tool.call.toolview',
             key: 'bash',
+            // The shell registers this same key at priority 0 (dsh-client-ui-tool's
+            // BashRow), and the slot registry refuses a same-priority duplicate at
+            // boot: "register at a different priority to shadow it (lowest
+            // renders)". Registering lower is what makes this row the entry the
+            // keyed slot resolves instead of the shell's.
+            priority: -1,
             locale: NS,
           },
           TerminalRunCard,

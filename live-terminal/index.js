@@ -23,6 +23,36 @@ const COMMAND_KINDS = new Set(['bash', 'pwsh', 'terminal']);
 /** Terminal job statuses. */
 const TERMINAL_STATUSES = new Set(['completed', 'killed', 'failed']);
 
+/** A session id: `session-` and a dashed UUID. Anything else is a caller mistake. */
+const SESSION_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Whether a snapshot request may be served.
+ *
+ * The app's own routes sit behind the Connection carrier, which checks the
+ * request authority and then a live authenticated browser Peer. A named Web
+ * route registered by a plugin bypasses all of that, so the same question is
+ * asked here through the Connection service's own `admit`, which applies its
+ * Host/Origin fence and its signed-cookie check.
+ *
+ * Fails closed: when the service is absent or `admit` throws, the caller is
+ * refused. Serving command text unauthenticated is the worse failure.
+ *
+ * @param ctx - the Web carrier context.
+ * @param req - the incoming request.
+ * @returns true only when the request carries a valid, unexpired cookie.
+ */
+function admit(ctx, req) {
+  try {
+    const connection = ctx.get('connection');
+    if (connection === undefined || typeof connection.admit !== 'function') return false;
+    const admission = connection.admit(req);
+    return admission !== undefined && typeof admission === 'object' && 'peer' in admission;
+  } catch {
+    return false;
+  }
+}
+
 /** Commands retained per session (newest first); older settled ones are dropped. */
 const HISTORY_LIMIT = 6;
 /** Characters of live output retained per command record. */
@@ -214,15 +244,47 @@ export function apply(ctx) {
     };
   };
 
-  ctx.inject(['webServer'], (webCtx) => {
+  // `connection` is the service the route authenticates against, so it is a
+  // declared dependency: the route only mounts where both carriers exist, and
+  // the request-time lookup below still fails closed if it is later disposed.
+  ctx.inject(['webServer', 'connection'], (webCtx) => {
     webCtx.effect(
       () =>
         webCtx.webServer.register({
           kind: 'prefix',
           path: ROUTE_PATH,
           handler: (req, res) => {
+            // A plain Web route is outside the app's `/api` fence, so this route
+            // would otherwise answer any local caller without the browser cookie
+            // every other route demands. Ask the Connection service the same
+            // question it asks for `/` and `/api`: a trusted authority, then a
+            // live authenticated browser Peer. Without the service (no Web
+            // carrier, or an older composition) the route refuses rather than
+            // serving command text unauthenticated.
+            const admission = admit(webCtx, req);
+            if (admission !== true) {
+              res.writeHead(401, {
+                'content-type': 'text/plain; charset=utf-8',
+                'cache-control': 'no-store',
+              });
+              res.end('dsh web authentication required\n');
+              return;
+            }
+
             const url = new URL(req.url ?? ROUTE_PATH, 'http://localhost');
-            const sessionId = url.searchParams.get('sessionId') ?? '';
+            const raw = url.searchParams.get('sessionId') ?? '';
+            // Session ids are `session-<uuid>`; anything else is a mistake, and
+            // answering it would read a feed the caller did not name.
+            const sessionId = SESSION_ID.test(raw) ? raw : '';
+            if (sessionId === '') {
+              res.writeHead(400, {
+                'content-type': 'application/json; charset=utf-8',
+                'cache-control': 'no-store',
+              });
+              res.end(JSON.stringify({ error: 'expected sessionId=session-<uuid>' }));
+              return;
+            }
+
             res.writeHead(200, {
               'content-type': 'application/json; charset=utf-8',
               'cache-control': 'no-store',

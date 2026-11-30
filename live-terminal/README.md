@@ -22,8 +22,16 @@ subscribes to that registry, folds each command's ring into one record per
 session, and serves the records over a read-only route:
 
 ```
-GET /dsh-live-terminal?sessionId=<id>   →   { sessionId, active, recent, serverTime }
+GET /dsh-live-terminal?sessionId=session-<uuid>
+  →   { sessionId, active, recent, serverTime }
 ```
+
+The route asks the Connection service the same question the app's own routes ask
+(`admit`): the request authority must be trusted and the browser cookie must be
+live and unexpired. A named Web route is otherwise outside that fence, and this
+one returns command text, so it refuses with `401` rather than serving to an
+unauthenticated caller. A `sessionId` that is not `session-<uuid>` is answered
+`400`.
 
 The browser half polls that route — fast (≈350 ms) while a command runs, slowly
 (≈1.2 s) when idle — and renders the newest command. Because the stopwatch is
@@ -37,11 +45,18 @@ keeps.
 
 ## Using it
 
+- **Hover or focus the command** in either the window or a chat card to read it
+  in full. The popup opens on whichever side has room, so it stays inside the
+  transcript's scroll box and the viewport, and its text is selectable.
 - **Collapse** (`▾`) hides the output but keeps the command, status, and clock.
 - **Hide when idle** (`○`/`◉`) hides the whole window once nothing is running;
   the next command brings it back.
 - **Copy** (`⧉`) copies the retained output.
 - **×** dismisses the window; the *Show last command* pill brings it back.
+
+Each run also appears as its own card in the chat transcript. While a command
+runs, the docked window is the running view and owns the stopwatch — the card
+deliberately shows no clock of its own, so one command never counts twice.
 
 Collapse and idle-visibility choices persist in this browser's local storage.
 
