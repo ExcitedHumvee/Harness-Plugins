@@ -197,6 +197,87 @@ export default {
     },
 
     /**
+     * The chat cards toggle: on → off → on must not break the plugin.
+     *
+     * This round exists because of a real regression: `useRef` and the popup
+     * hook were declared *below* the `chatCards` early return, so switching the
+     * setting off changed the component's hook count. React threw error #300,
+     * the `tool.call.toolview` slot entry crashed, and the cards never came back
+     * — even after turning the setting on again.
+     *
+     * Nothing else in the suite exercised the setting, so the plugin looked
+     * healthy while a documented control silently bricked its main feature. The
+     * assertions are deliberately about *recovery*: a toggle that turns a
+     * feature off is easy; one that turns it back on is the thing users need.
+     */
+    {
+      name: 'cards',
+      needs: ['browser', 'model'],
+      async run({ reporter, openPage, screenshot, waitStable, startSession }) {
+        const session = await openPage({ viewport: { width: 1280, height: 900 } });
+        const { page } = session;
+
+        if (!(await startSession(page))) {
+          reporter.skip('the chat-cards toggle', 'no session could be created');
+          reporter.addPageErrors(session.errors);
+          await session.close();
+          return;
+        }
+        await waitStable(page);
+
+        const { sendPrompt, settleTurn } = await import('../../harness-framework/lib/browser.mjs');
+        const cards = () => page.locator('.dsh-lt-run').count();
+        const openPanel = async () => {
+          await page.locator('.dsh-lt-gear__trigger').first().click({ force: true });
+          await page.waitForTimeout(400);
+        };
+
+        // A command whose card the toggles act on.
+        await sendPrompt(page, 'Run exactly one bash command and nothing else: `echo toggle-probe`. Reply DONE.');
+        await settleTurn(page);
+        await waitStable(page, 20_000);
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          if ((await cards()) > 0) break;
+          await page.waitForTimeout(250);
+        }
+        reporter.check('a chat card renders by default', (await cards()) >= 1, `found ${await cards()}`);
+
+        await openPanel();
+        const toggle = page.locator('#dsh-lt-chat');
+        if ((await toggle.count()) === 0) {
+          reporter.skip('the chat-cards toggle', 'the settings panel has no chat-cards switch');
+          await page.keyboard.press('Escape');
+          await session.close();
+          return;
+        }
+
+        // off
+        await toggle.click({ force: true });
+        await page.waitForTimeout(600);
+        reporter.check('turning cards off hides them', (await cards()) === 0, `found ${await cards()}`);
+        await screenshot(page, 'cards-off');
+
+        // back on — the step that used to stay broken
+        await toggle.click({ force: true });
+        await page.waitForTimeout(800);
+        const afterOn = await cards();
+        reporter.check('turning cards back on restores them', afterOn >= 1, `found ${afterOn}`);
+        await screenshot(page, 'cards-on-again');
+
+        // The crash surfaced as a slot error, not a pageerror, so assert both.
+        const hookError = session.errors.find(
+          (error) => error.includes('Minified React error #300') || error.includes('Rendered more hooks'),
+        );
+        reporter.check('toggling does not crash the toolview slot', hookError === undefined, hookError ?? '');
+        const slotError = session.errors.find((error) => error.includes('slot entry crashed'));
+        reporter.check('toggling does not crash a slot entry', slotError === undefined, slotError ?? '');
+
+        reporter.addPageErrors(session.errors);
+        await session.close();
+      },
+    },
+
+    /**
      * Hover popups stay inside their clip.
      *
      * The popup opens from the command row and used to always open downward,

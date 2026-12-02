@@ -58,6 +58,13 @@ Each run also appears as its own card in the chat transcript. While a command
 runs, the docked window is the running view and owns the stopwatch — the card
 deliberately shows no clock of its own, so one command never counts twice.
 
+The gear's **Terminal cards in the chat** switch controls those cards. Turning it
+off and on again leaves the transcript intact: the cards come back, because the
+component declares every hook before its conditional returns. (An earlier build
+declared two below that exit, so switching the setting off crashed the toolview
+slot and the cards never returned — `0.2.1` fixes it, and the `cards` round of the
+test suite pins the behaviour.)
+
 Collapse and idle-visibility choices persist in this browser's local storage.
 
 Up to 6 commands are retained per session, and 120,000 characters of output per

@@ -719,21 +719,32 @@ window.__ModuleLoader__.load({
           .join('\n');
       }, [phase, block]);
 
-      // Every hook above runs unconditionally; the exits come after them.
-      if (prefs.chatCards === false) return null;
-
       // A settled call keeps its row even when the command text is gone: the
       // paired call falls out of the loaded window on long sessions, leaving
       // `name` and `args` empty while `content` still holds the output. Hiding
       // that row would drop finished results from the transcript.
       const hasOutput = text.length > 0;
+
+      /**
+       * Every hook must be declared before **any** conditional return.
+       *
+       * `wrapRef`/`usePopupHandlers` used to sit below the `chatCards` exit, so
+       * turning that setting off changed how many hooks this component called.
+       * React throws `Minified React error #300` ("rendered more hooks than the
+       * previous render"), the `tool.call.toolview` slot entry crashes, and the
+       * chat cards never come back — not even after switching the setting on
+       * again, because the slot has already been torn down. The rule is hooks
+       * before every exit, not hooks before the real work.
+       */
+      const wrapRef = react.useRef(null);
+      const popupHandlers = usePopupHandlers(wrapRef);
+
+      if (prefs.chatCards === false) return null;
       if (command === undefined && description === undefined && !hasOutput && !running) return null;
 
       const label = command ?? description ?? (hasOutput ? t('outputOnly') : t('runningCommand'));
       const tipId = `dsh-lt-run-tip-${props?.callId ?? 'x'}`;
       const failed = phase === 'result' && block?.isError === true;
-      const wrapRef = react.useRef(null);
-      const popupHandlers = usePopupHandlers(wrapRef);
 
       return h(
         'div',
