@@ -54,6 +54,34 @@ viewport, and its text is selectable.
 One always-reachable panel, opened from the gear. It is the escape hatch: a
 window dismissed with `×` is restored here, without a reload.
 
+### Running, then finished
+
+![While the command runs](docs/images/fig-06-running.png)
+
+![Once it settles](docs/images/fig-07-finished.png)
+
+While a command runs the dot pulses, the status reads *Running* and the
+stopwatch counts up. When it exits the dot turns green, the status reads
+*Finished*, the clock freezes, and the card appears in the transcript. While it
+is still running the shell shows its own step row instead — the card is the
+settled record.
+
+### A conversation with several runs
+
+![Several finished runs](docs/images/fig-08-history.png)
+
+Every finished command keeps its own card in the turn that ran it, while the
+docked window always shows the newest one. The session rail on the left lists
+workspaces and sessions; its toggle collapses it.
+
+### Where it sits in the chat
+
+![Conversation anatomy](docs/images/fig-09-conversation.png)
+
+The plugin does not take over the conversation: your prompt, the shell's step
+rows and reasoning summaries, this plugin's cards, and the composer all keep
+their normal places. The docked window is the only thing added at the bottom.
+
 ## How it works
 
 The harness already registers every terminal command it runs as a job in
