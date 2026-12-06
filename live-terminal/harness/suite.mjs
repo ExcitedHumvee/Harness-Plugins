@@ -227,6 +227,25 @@ export default {
 
         const { sendPrompt, settleTurn } = await import('../../harness-framework/lib/browser.mjs');
         const cards = () => page.locator('.dsh-lt-run').count();
+        /**
+         * How many cards are actually *painted*.
+         *
+         * `count()` is not enough: a card can sit in the DOM with a correct rect
+         * inside a zero-height container — that is precisely the bug this round
+         * was written for. Walk the ancestor chain for a collapsed box.
+         */
+        const paintedCards = () =>
+          page.evaluate(() =>
+            [...document.querySelectorAll('.dsh-lt-run')].filter((el) => {
+              let node = el;
+              while (node !== null && node !== document.body) {
+                const style = getComputedStyle(node);
+                if (style.display !== 'contents' && node.getBoundingClientRect().height < 1) return false;
+                node = node.parentElement;
+              }
+              return true;
+            }).length,
+          );
         const openPanel = async () => {
           await page.locator('.dsh-lt-gear__trigger').first().click({ force: true });
           await page.waitForTimeout(400);
@@ -240,7 +259,16 @@ export default {
           if ((await cards()) > 0) break;
           await page.waitForTimeout(250);
         }
+        // The shell's default `detailed` view collapses finished turns, which
+        // used to leave the card in the DOM but never painted. Option A keeps the
+        // transcript in a view where it is visible; assert the pixels, not the
+        // node count.
         reporter.check('a chat card renders by default', (await cards()) >= 1, `found ${await cards()}`);
+        reporter.check(
+          'the default view actually paints the card',
+          (await paintedCards()) >= 1,
+          `${await paintedCards()} of ${await cards()} painted`,
+        );
 
         await openPanel();
         const toggle = page.locator('#dsh-lt-chat');
@@ -254,14 +282,14 @@ export default {
         // off
         await toggle.click({ force: true });
         await page.waitForTimeout(600);
-        reporter.check('turning cards off hides them', (await cards()) === 0, `found ${await cards()}`);
+        reporter.check('turning cards off hides them', (await paintedCards()) === 0, `found ${await paintedCards()} painted`);
         await screenshot(page, 'cards-off');
 
         // back on — the step that used to stay broken
         await toggle.click({ force: true });
         await page.waitForTimeout(800);
-        const afterOn = await cards();
-        reporter.check('turning cards back on restores them', afterOn >= 1, `found ${afterOn}`);
+        const afterOn = await paintedCards();
+        reporter.check('turning cards back on restores them', afterOn >= 1, `found ${afterOn} painted`);
         await screenshot(page, 'cards-on-again');
 
         // The crash surfaced as a slot error, not a pageerror, so assert both.

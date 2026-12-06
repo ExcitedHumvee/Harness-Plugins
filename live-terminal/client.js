@@ -66,7 +66,7 @@ window.__ModuleLoader__.load({
       'panel.idle': 'Hide when idle',
       'panel.idleHint': 'Keep the window hidden whenever no command is running.',
       'panel.chatCards': 'Terminal cards in the chat',
-      'panel.chatCardsHint': 'Show each command as its own card in the conversation.',
+      'panel.chatCardsHint': 'Show each command as its own card. Cards need the transcript\'s expanded view, so this keeps it on while cards are enabled.',
       'panel.clock': 'Show the stopwatch',
       'panel.footer': 'Settings are saved in this browser.',
       'outputOnly': 'Output',
@@ -75,7 +75,7 @@ window.__ModuleLoader__.load({
       'panel.output': 'Show output in the window',
       'panel.outputHint': 'The command and stopwatch always show; turn this off to keep only the title bar.',
       'panel.keepResults': 'Keep finished results in the chat',
-      'panel.keepResultsHint': 'Switches the chat transcript to its expanded view, so completed tool cards stay open.',
+      'panel.keepResultsHint': 'The transcript\'s expanded view. Kept on while terminal cards are enabled.',
     };
     const zh = {
       'title': '实时终端',
@@ -106,7 +106,7 @@ window.__ModuleLoader__.load({
       'panel.idle': '空闲时隐藏',
       'panel.idleHint': '没有命令运行时隐藏窗口。',
       'panel.chatCards': '对话中的终端卡片',
-      'panel.chatCardsHint': '在对话中为每条命令显示独立卡片。',
+      'panel.chatCardsHint': '为每条命令显示独立卡片。卡片需要展开视图，因此开启后会保持该视图。',
       'panel.clock': '显示秒表',
       'panel.footer': '设置保存在此浏览器中。',
       'outputOnly': '输出',
@@ -115,7 +115,7 @@ window.__ModuleLoader__.load({
       'panel.output': '在窗口中显示输出',
       'panel.outputHint': '命令与秒表始终显示；关闭后只保留标题栏。',
       'panel.keepResults': '在对话中保留已完成结果',
-      'panel.keepResultsHint': '将对话切换为展开视图，使已完成的工具卡片保持打开。',
+      'panel.keepResultsHint': '对话的展开视图。开启终端卡片期间会保持开启。',
     };
 
     // ── persisted preferences ───────────────────────────────────────────────
@@ -446,6 +446,13 @@ window.__ModuleLoader__.load({
     const TRANSCRIPT_FIELD = 'transcriptView';
     /** The transcript mode that keeps finished tool cards expanded. */
     const TRANSCRIPT_KEEP_RESULTS = 'verbose';
+    /**
+     * The mode the shell uses when nothing is stored.
+     *
+     * `ui-chat`'s own default. It collapses each finished turn's tool rows, which
+     * is exactly what hides this plugin's cards, so the plugin has to know it.
+     */
+    const TRANSCRIPT_DEFAULT_VIEW = 'detailed';
 
     /**
      * Read and write the host's `ui-chat` transcript preference.
@@ -457,34 +464,91 @@ window.__ModuleLoader__.load({
      * @param ctx - the client plugin context.
      * @returns the current mode and an async setter, or nulls when unavailable.
      */
+    /**
+     * Resolve the host's config form for one namespace, every time it is asked.
+     *
+     * Deliberately not cached: `configForms.get('ui-chat')` is `undefined` during
+     * the first renders (the chat plugin has not registered its form yet). A
+     * version of this that captured the form once made `set` permanently `null`,
+     * so enabling the cards silently did nothing.
+     *
+     * @param ctx - the client plugin context.
+     * @param namespace - the config namespace.
+     * @returns the form, or undefined while it is not available.
+     */
+    function resolveConfigForm(ctx, namespace) {
+      try {
+        if (typeof ctx?.get !== 'function') return undefined;
+        const forms = ctx.get('configForms');
+        if (forms === undefined || typeof forms.get !== 'function') return undefined;
+        return forms.get(namespace) ?? undefined;
+      } catch {
+        return undefined;
+      }
+    }
+
+    /**
+     * Read and write the host's `ui-chat` transcript preference.
+     *
+     * @param ctx - the client plugin context.
+     * @returns the current mode (null while unknown) and a setter that reports
+     *   whether it could write.
+     */
     function useTranscriptSetting(ctx) {
-      const form = typeof ctx?.get === 'function' ? ctx.get('configForms') : undefined;
+      /**
+       * The stored transcript view, or null while it is unset.
+       *
+       * `ui-chat` omits `transcriptView` from its form value until something
+       * writes it, and the shell then falls back to its own default. So null
+       * means "unset", not "unavailable" — conflating the two made the
+       * card-enabling effect below bail forever.
+       */
       const read = () => {
         try {
-          const snapshot = form?.get(TRANSCRIPT_NAMESPACE)?.getSnapshot?.();
-          return snapshot?.value?.[TRANSCRIPT_FIELD] ?? null;
+          const snapshot = resolveConfigForm(ctx, TRANSCRIPT_NAMESPACE)?.getSnapshot?.();
+          const value = snapshot?.value?.[TRANSCRIPT_FIELD];
+          return typeof value === 'string' ? value : null;
         } catch {
           return null;
         }
       };
-      const [mode, setMode] = react.useState(read);
+
+      /** Whether the host form is reachable right now. */
+      const available = () => resolveConfigForm(ctx, TRANSCRIPT_NAMESPACE) !== undefined;
+
+      /** The mode in force: the stored value, or the shell's own default. */
+      const effective = () => (available() ? (read() ?? TRANSCRIPT_DEFAULT_VIEW) : null);
+
+      const [mode, setMode] = react.useState(effective);
 
       react.useEffect(() => {
-        const configForm = form?.get?.(TRANSCRIPT_NAMESPACE);
-        if (configForm === undefined || typeof configForm.subscribe !== 'function') return undefined;
-        setMode(read());
-        return configForm.subscribe(() => setMode(read()));
-      }, [form]);
+        if (typeof ctx?.get !== 'function') return undefined;
+        const sync = () => setMode(effective());
+        sync();
+        const form = resolveConfigForm(ctx, TRANSCRIPT_NAMESPACE);
+        const unsubscribe = typeof form?.subscribe === 'function' ? form.subscribe(sync) : undefined;
+        // The form registers late and nothing tells us when. Poll until it is
+        // reachable; after that the subscription above carries every change.
+        const timer = window.setInterval(() => {
+          setMode((current) => (current === null ? effective() : current));
+        }, 400);
+        return () => {
+          window.clearInterval(timer);
+          if (typeof unsubscribe === 'function') unsubscribe();
+        };
+      }, [ctx]);
 
-      const set = react.useMemo(() => {
-        const configForm = form?.get?.(TRANSCRIPT_NAMESPACE);
-        if (configForm === undefined || typeof configForm.mutate !== 'function') return null;
-        return (value) => {
-          configForm.mutate([{ op: 'set', path: [TRANSCRIPT_FIELD], value }]).catch(() => {
+      const set = react.useMemo(
+        () => (value) => {
+          const form = resolveConfigForm(ctx, TRANSCRIPT_NAMESPACE);
+          if (form === undefined || typeof form.mutate !== 'function') return false;
+          form.mutate([{ op: 'set', path: [TRANSCRIPT_FIELD], value }]).catch(() => {
             // A rejected write leaves the stored preference in place.
           });
-        };
-      }, [form]);
+          return true;
+        },
+        [ctx],
+      );
 
       return [mode, set];
     }
@@ -625,6 +689,30 @@ window.__ModuleLoader__.load({
       const [transcriptMode, setTranscript] = useTranscriptSetting(pluginCtx);
       const [open, setOpen] = react.useState(false);
       const rootRef = react.useRef(null);
+
+      /**
+       * Option A: a card-enabled transcript stays in a view where cards paint.
+       *
+       * The cards *are* the shell's `bash` tool row. In the default `detailed`
+       * view the shell collapses every finished turn's tool rows into a
+       * zero-height container: the card is in the DOM with a measured rect and
+       * is never painted, so "Terminal cards in the chat" looked broken with the
+       * switch already on.
+       *
+       * `verbose` keeps those rows expanded. This effect therefore holds the view
+       * there for as long as the cards are enabled — including after a reload,
+       * and after the user picks `detailed` again from DSH's own settings — and
+       * stops touching it the moment the cards are switched off, so a user who
+       * wants the folding back only has to turn the cards off.
+       */
+      react.useEffect(() => {
+        if (prefs.chatCards === false) return;
+        // `null` means the form has not registered yet; the hook re-reads and
+        // re-renders us, so this effect runs again with a real value.
+        if (transcriptMode === null) return;
+        if (transcriptMode === TRANSCRIPT_KEEP_RESULTS) return;
+        setTranscript(TRANSCRIPT_KEEP_RESULTS);
+      }, [prefs.chatCards, transcriptMode, setTranscript]);
 
       // Close on an outside press or Escape, the same as the host's popovers.
       react.useEffect(() => {

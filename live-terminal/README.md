@@ -13,6 +13,47 @@ a command through its shell tool, the window opens with:
 It is a **bundle with both halves**: a Host half that reads the harness's own
 job registry, and a browser half that renders the window.
 
+![The live terminal mid-command, with every component labelled](docs/images/fig-01-overview.png)
+
+*Mid-command. The window streams at the bottom, its run card sits in the
+transcript, and the gear in the session header is always there.*
+
+## Components
+
+Every screenshot below was taken in a throwaway harness instance and annotated
+from the live DOM, so the boxes describe the pixels they sit on.
+
+### The docked window
+
+![Anatomy of the docked window](docs/images/fig-02-window.png)
+
+One bar, four controls, one body. The bar carries the status dot, the command,
+the status word and the stopwatch; the body is the streamed output. The
+stopwatch is the **only** clock for that command.
+
+### A run card in the transcript
+
+![Anatomy of a run card](docs/images/fig-03-card.png)
+
+Each `bash` call also renders where it happened in the conversation, with the
+same bar chrome. Cards are the durable record: they keep their command and
+output after the run settles, and they carry no clock of their own.
+
+### Reading a command that does not fit
+
+![The full-command popup](docs/images/fig-05-popup.png)
+
+Hover or keyboard-focus the command row. The popup opens on whichever side has
+room — above or below — stays inside the transcript's scroll box and the
+viewport, and its text is selectable.
+
+### Settings
+
+![The settings panel](docs/images/fig-04-panel.png)
+
+One always-reachable panel, opened from the gear. It is the escape hatch: a
+window dismissed with `×` is restored here, without a reload.
+
 ## How it works
 
 The harness already registers every terminal command it runs as a job in
@@ -58,12 +99,19 @@ Each run also appears as its own card in the chat transcript. While a command
 runs, the docked window is the running view and owns the stopwatch — the card
 deliberately shows no clock of its own, so one command never counts twice.
 
-The gear's **Terminal cards in the chat** switch controls those cards. Turning it
-off and on again leaves the transcript intact: the cards come back, because the
-component declares every hook before its conditional returns. (An earlier build
-declared two below that exit, so switching the setting off crashed the toolview
-slot and the cards never returned — `0.2.1` fixes it, and the `cards` round of the
-test suite pins the behaviour.)
+The gear's **Terminal cards in the chat** switch controls those cards.
+
+Cards are the shell's own `bash` tool row, and the shell's default transcript view
+(`detailed`) collapses every finished turn's tool rows into a zero-height
+container — the card is in the DOM with a measured rectangle and is never
+painted. So "cards on" looked broken while nothing appeared. While the cards are
+enabled the plugin therefore holds the transcript in its expanded view; turn the
+cards off and the folding comes back.
+
+Two earlier builds had real defects here, both pinned by the `cards` round of the
+suite: declaring a hook below the `chatCards` early return (React error #300, the
+slot crashed and the cards never returned), and reading the transcript setting
+once before the host form registered, so enabling cards silently did nothing.
 
 Collapse and idle-visibility choices persist in this browser's local storage.
 

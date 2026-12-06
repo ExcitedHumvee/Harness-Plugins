@@ -124,6 +124,16 @@ for (const entry of readdirSync(here, { withFileTypes: true })) {
   if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'scripts') continue;
   const manifest = join(here, entry.name, 'package.json');
   if (!existsSync(manifest)) continue;
+  // Only directories that declare a DSH half are plugins. The test harness and
+  // other tooling legitimately have a `package.json` without `dsh.bundle` or
+  // `dsh.client`, and must not be held to the bundle contract.
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(manifest, 'utf8'));
+  } catch {
+    continue;
+  }
+  if (parsed.dsh?.bundle === undefined && parsed.dsh?.client === undefined) continue;
   packages.push({ dir: entry.name, manifest });
 }
 
