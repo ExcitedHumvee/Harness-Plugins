@@ -18,6 +18,7 @@ a failure — the failure sections say what each one means.
 | `live-terminal/` | `dsh-live-terminal` | Bundle, with a browser (`dsh.client`) half | A terminal window docked above the composer; it streams the output of every command the agent runs and counts a stopwatch until the command exits |
 | `prompt-history/` | `dsh-prompt-history` | Bundle, with a browser (`dsh.client`) half | Up/Down at the start of the message composer (or in an empty box) cycles through the prompts and slash commands already sent in the session, and Down past the newest restores the draft |
 | `rebrand/` | `dsh-rebrand` | Bundle, host-only | The DeepSeek wordmark/logo go away; title, manifest, and favicon become **Harness**, reapplied automatically at every boot |
+| `command-code-session-id/` | `dsh-command-code-session-id` | Bundle, host-only | Sends `CommandCode-Session-Id` on Command Code model calls (the harness session id), so the provider stops answering `session_id_required` |
 
 All are **bundles**: npm packages whose `package.json` declares
 `dsh.bundle.patch`. DSH installs a bundle by listing it in the profile's

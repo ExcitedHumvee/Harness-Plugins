@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Command Code session header",
+    "description": "Sets `CommandCode-Session-Id` on Command Code model calls, using the harness session id so each conversation keeps one stable session value the Command Code API requires."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Command Code 会话头",
+    "description": "为 Command Code 模型调用设置 `CommandCode-Session-Id`，使用 Harness 会话 ID，使每个对话保持 Command Code API 所需的单一稳定会话值。"
+  }
+}

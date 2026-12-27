@@ -1,0 +1,11 @@
+# The command-code-session-id bundle patch: the composition layer this package
+# contributes.
+#
+# The row mounts the Host entry. That entry listens on the llm-pi-ai
+# request-headers waterfall and adds the `CommandCode-Session-Id` header for
+# the command-code provider, using the harness session id so each conversation
+# keeps one stable value.
+
+- insert:
+    - id: command-code-session-id
+      name: dsh-command-code-session-id
