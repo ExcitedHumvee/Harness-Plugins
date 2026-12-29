@@ -15,7 +15,12 @@ are the record of exactly what changed.
 | `dist/index.html` | `<title>DeepSeek Harness</title>` → `<title>Harness</title>`, plus `apple-mobile-web-app-title` | `lib/patch-web-shell.mjs` |
 | `dist/manifest.webmanifest` | `name` and `short_name` → `Harness` | `lib/patch-web-shell.mjs` |
 | `dist/favicon*.svg` | DeepSeek whale replaced with a neutral rounded-square "H" mark, in every colour-scheme variant the shell ships | `lib/patch-web-shell.mjs` |
-| `dist/assets/index-*.js` | The whale glyph and the outlined "DeepSeek" lockup removed | `lib/patch-web-brand.mjs`, resolving names via `lib/bundle-symbols.mjs` |
+| `dist/apple-touch-icon.png`, `dist/icon-*.png` | The whale PWA/Apple icons replaced with the same neutral "H" mark (PNG copies ship in `lib/marks/`) | `lib/patch-web-shell.mjs` |
+| `dist/assets/index-*.js` (DSH ≤ 0.2) | The whale glyph and the outlined "DeepSeek" lockup removed | `lib/patch-web-brand.mjs`, resolving names via `lib/bundle-symbols.mjs` |
+| `dsh-client-ui-primitives/lib/client.js` (DSH ≥ 0.3) | Same brand removal, in the sibling client package the brand components moved into | same scripts |
+| `dsh-client-ui-conversation/lib/client.js` (DSH ≥ 0.3) | The hero's hover whale-morph targets replaced with the neutral glyph | same scripts |
+| `dsh-client-ui-chat/lib/client.js` (DSH ≥ 0.3) | The running-turn whale tail replaced with the neutral glyph | same scripts |
+| `dsh-client-ui-brand-official/lib/client.js` (DSH ≥ 0.3) | The home click-triggered pixel-whale animation disabled | same scripts |
 
 The bundle and the shell are two separate halves of the same job: the bundle
 patch removes the mark from inside the running app, and the shell patch removes
@@ -28,6 +33,24 @@ icon: DSH 0.2 ships a `favicon-dark.svg` selected under
 inverts itself through `prefers-color-scheme`, so the same bytes are written to
 each file, and patching only the light one would leave the whale in the tab for
 every dark-mode user.
+
+From DSH 0.3 the brand components no longer ship inside the frontend bundle at
+all: `FishLogo` and `BrandWordmark` moved into
+`@deepseek-ai/dsh-client-ui-primitives` (served as its `lib/client.js`), written
+unminified with template-literal paths, and the resolver handles both bundle
+styles — the minified frontend bundle and the client-package bundle — plus the
+brandless frontend bundle 0.3 ships alongside it.
+
+DSH 0.3/0.4 also carries the whale outside the shared `FishLogo`/`BrandWordmark`
+exports: the conversation hero animates its mark through whale-shaped hover
+paths, the chat running status draws a whale tail from an animated PNG mask,
+and the official brand package animates a large pixel whale behind the blank
+home. `resolve-frontend.mjs` discovers those sibling client packages (through
+the frontend package's symlink target too — the profile's `node_modules` often
+links only a few packages, while the npx install holds the complete
+`@deepseek-ai` tree), and each role gets the same anchor-and-verify treatment as
+the primitives bundle. The shell's PNG icons are rebranded in the same pass as
+its SVG favicons.
 
 Inside the bundle, three exported primitives carried the brand:
 
@@ -119,7 +142,13 @@ DSH_WEB_FRONTEND_BUNDLE=/path/to/index-<hash>.js node rebrand/lib/patch-web-bran
 the individual patchers and on the verifier.
 
 Every patcher writes pre-patch copies into `rebrand/lib/backups/` before its first
-change, and refuses to write when it cannot complete every replacement.
+change, and refuses to write when it cannot complete every replacement. Shell
+files keep the `<basename>.orig-backup` naming; client-package bundles use
+`<package>--client.js.orig-backup`, because several of them are named
+`lib/client.js`. When a backup from an older DSH release already occupies the
+plain name, the pristine copy from the current release is stored beside it with
+a content-hash suffix (`<name>.<hash>.orig-backup`), so rollback always has the
+version that was actually patched.
 
 ### Why the bundle patch is anchor-based
 
@@ -173,7 +202,10 @@ path is gone, that `BrandWordmark` renders exactly the string `HARNESS` with no
 SVG paths, that `FishLogo` renders one non-whale path in a 16 × 16 box, and that
 both still honor `size` and `className`. It then scans the whole bundle for
 residual brand geometry and for a user-visible `"DeepSeek` literal, and checks the
-shell files for the title, manifest names, and favicon mark.
+shell files for the title, manifest names, favicon mark, and PNG icon bytes.
+The extra client-package bundles are checked for the absence of the whale morph
+targets / running-whale path / home whale atlas, the presence of the neutral
+glyph where the patcher wrote it, and intact package specifiers.
 
 `lib/apply-rebrand.mjs` — the same code the plugin and the CLI run — applies the
 same checks against the bytes it is about to write, and again from disk
@@ -206,10 +238,21 @@ Restore the pre-patch copies and reload:
 ```sh
 # lib/backups/ holds the pre-patch file for every artifact this tooling touched
 copy rebrand\lib\backups\index-<hash>.js.orig-backup  <dist>\assets\index-<hash>.js
-copy rebrand\lib\backups\index.html.orig-backup       <dist>\index.html
-copy rebrand\lib\backups\manifest.webmanifest.orig-backup <dist>\manifest.webmanifest
-copy rebrand\lib\backups\favicon.svg.orig-backup      <dist>\favicon.svg
-copy rebrand\lib\backups\favicon-dark.svg.orig-backup <dist>\favicon-dark.svg
+# use the newest hashed variant when an older .orig-backup is present
+copy rebrand\lib\backups\index.html.<hash>.orig-backup     <dist>\index.html
+copy rebrand\lib\backups\manifest.webmanifest.<hash>.orig-backup <dist>\manifest.webmanifest
+copy rebrand\lib\backups\favicon.svg.orig-backup             <dist>\favicon.svg
+copy rebrand\lib\backups\favicon-dark.svg.orig-backup        <dist>\favicon-dark.svg
+copy rebrand\lib\backups\apple-touch-icon.png.orig-backup    <dist>\apple-touch-icon.png
+copy rebrand\lib\backups\icon-192.png.orig-backup            <dist>\icon-192.png
+copy rebrand\lib\backups\icon-512.png.orig-backup            <dist>\icon-512.png
+copy rebrand\lib\backups\icon-maskable-512.png.orig-backup   <dist>\icon-maskable-512.png
+
+# client-package bundles (DSH >= 0.3), from <scope>\node_modules\@deepseek-ai\
+copy rebrand\lib\backups\dsh-client-ui-primitives--client.js.orig-backup     <scope>\node_modules\@deepseek-ai\dsh-client-ui-primitives\lib\client.js
+copy rebrand\lib\backups\dsh-client-ui-conversation--client.js.orig-backup   <scope>\node_modules\@deepseek-ai\dsh-client-ui-conversation\lib\client.js
+copy rebrand\lib\backups\dsh-client-ui-chat--client.js.orig-backup           <scope>\node_modules\@deepseek-ai\dsh-client-ui-chat\lib\client.js
+copy rebrand\lib\backups\dsh-client-ui-brand-official--client.js.orig-backup <scope>\node_modules\@deepseek-ai\dsh-client-ui-brand-official\lib\client.js
 ```
 
 Then, if the plugin is installed, disable it — otherwise the next boot puts the
@@ -233,5 +276,6 @@ of the brand that was just removed, reachable by URL.
 `HARNESS` literal inside `harnessWordmarkReplacement()` in
 `lib/patch-web-brand.mjs` carries the uppercase in-app wordmark. Change both, and
 change `PATCHED_GLYPH_PATH` in `lib/bundle-symbols.mjs` to match the new glyph, since
-that is what "already patched" detection keys on. Then re-run against a pristine
-bundle (restore a backup first).
+that is what "already patched" detection keys on; also regenerate the neutral PNG
+marks in `lib/marks/` for the chosen name. Then re-run against a pristine bundle
+(restore a backup first).

@@ -21,13 +21,126 @@
  */
 
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** Package directory name, relative to a `node_modules` root. */
 const PACKAGE = join('@deepseek-ai', 'dsh-web-frontend');
+
+/** The client package that carries the brand components since DSH 0.3. */
+const PRIMITIVES_PACKAGE = 'dsh-client-ui-primitives';
+
+/**
+ * Client packages that carry additional brand artwork in DSH 0.3/0.4: the
+ * conversation hero's whale morph targets, the chat running-turn whale, and
+ * the official home pixel-whale animation. They are siblings of the frontend
+ * package in the same `@deepseek-ai` tree, and optional — older builds and
+ * minimal fixtures have none of them.
+ */
+export const BRAND_ACCENT_PACKAGES = [
+  'dsh-client-ui-conversation',
+  'dsh-client-ui-chat',
+  'dsh-client-ui-brand-official',
+];
+
+/** Resolve a path's symlinks, falling back to the path itself when it does not exist. */
+function realPathOr(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * The brand-carrying client bundle beside a frontend install, when there is
+ * one. Through DSH 0.2 the `FishLogo`/`BrandWordmark` components lived in the
+ * frontend's own `index-*.js`; from 0.3 they ship in
+ * `@deepseek-ai/dsh-client-ui-primitives/lib/client.js`, a sibling package in
+ * the same `node_modules` tree, and the frontend bundle carries no brand at
+ * all. Returns null for older trees (and for fixtures with no sibling).
+ *
+ * @param {string} root - a frontend package root.
+ * @returns {string|null} absolute path to the primitives client bundle, or null.
+ */
+export function brandBundleIn(root) {
+  if (basename(root) === PRIMITIVES_PACKAGE) {
+    const self = join(root, 'lib', 'client.js');
+    return existsSync(self) ? self : null;
+  }
+  // The profile's node_modules symlinks `dsh-web-frontend` (and often a few
+  // other client packages) to the npx install. The real package directory has
+  // the complete sibling `@deepseek-ai` tree; the symlink's own directory may
+  // not have `dsh-client-ui-primitives` at all. Check both, symlink target
+  // first so the whole sibling set resolves from one tree.
+  for (const base of new Set([dirname(realPathOr(root)), dirname(root)])) {
+    const sibling = join(base, PRIMITIVES_PACKAGE, 'lib', 'client.js');
+    if (existsSync(sibling)) return sibling;
+  }
+  return null;
+}
+
+/**
+ * Existing brand-accent client bundles beside a frontend package, in patch
+ * order. Resolved through the real tree so a symlinked profile install sees
+ * the complete set of siblings.
+ *
+ * @param {string} root - a frontend package root (or any path inside it).
+ * @returns {string[]} absolute paths to existing accent bundles.
+ */
+export function brandAccentFilesIn(root) {
+  const bases = [...new Set([dirname(realPathOr(root)), dirname(root)])];
+  /** @type {string[]} */
+  const files = [];
+  for (const pkg of BRAND_ACCENT_PACKAGES) {
+    for (const base of bases) {
+      const file = join(base, pkg, 'lib', 'client.js');
+      if (existsSync(file)) {
+        files.push(file);
+        break;
+      }
+    }
+  }
+  return files;
+}
+
+/**
+ * Every brand-carrying file an install may need patched, in patch order.
+ *
+ * @param {{dist: string, bundle: string|null, brandBundle?: string|null, brandAccents?: string[]}} install - an install descriptor.
+ * @returns {string[]} existing brand files (either may be absent).
+ */
+export function brandFilesOf(install) {
+  const brandBundle = install.brandBundle ?? brandBundleIn(dirname(install.dist));
+  const accents = install.brandAccents ?? brandAccentFilesIn(dirname(install.dist));
+  return [
+    ...new Set(
+      [install.bundle, brandBundle, ...accents].filter(
+        (file) => file !== null && file !== undefined && existsSync(file),
+      ),
+    ),
+  ];
+}
+
+/**
+ * Build the descriptor for one frontend package root.
+ *
+ * @param {string} dist - the frontend's `dist` directory.
+ * @param {string|null} [bundle] - explicit entry bundle override, if any.
+ * @returns {{root: string, dist: string, bundle: string|null, brandBundle: string|null, brandAccents: string[]}} the descriptor.
+ */
+function installDescriptor(dist, bundle = bundleIn(dist)) {
+  const root = dirname(dist);
+  return {
+    root,
+    dist,
+    bundle,
+    brandBundle: brandBundleIn(root),
+    brandAccents: brandAccentFilesIn(root),
+  };
+}
 
 /** Directory holding this module — used for the backup directory. */
 const here = dirname(fileURLToPath(import.meta.url));
@@ -132,22 +245,26 @@ export function frontendInstalls() {
 
   const fromEnv = process.env.DSH_WEB_FRONTEND_DIST;
   if (fromEnv !== undefined && fromEnv !== '') {
-    installs.push({ root: resolve(fromEnv), dist: resolve(fromEnv), bundle: bundleIn(resolve(fromEnv)) });
+    const dist = resolve(fromEnv);
+    installs.push(installDescriptor(dist));
   } else if (process.env.DSH_WEB_FRONTEND_BUNDLE !== undefined && process.env.DSH_WEB_FRONTEND_BUNDLE !== '') {
     const bundle = resolve(process.env.DSH_WEB_FRONTEND_BUNDLE);
-    installs.push({ root: dirname(dirname(bundle)), dist: dirname(dirname(bundle)), bundle });
+    installs.push(installDescriptor(dirname(dirname(bundle)), bundle));
   }
 
   for (const root of frontendRoots()) {
     const dist = join(root, 'dist');
     if (!existsSync(join(dist, 'index.html')) && !existsSync(join(dist, 'assets'))) continue;
-    installs.push({ root, dist, bundle: bundleIn(dist) });
+    installs.push(installDescriptor(dist));
   }
 
   const seen = new Set();
   return installs.filter((install) => {
-    if (seen.has(install.dist)) return false;
-    seen.add(install.dist);
+    // A profile symlink and its npx target are the same files on disk. Patch
+    // them once, keeping the profile path (first in resolution order).
+    const key = realPathOr(install.dist);
+    if (seen.has(key)) return false;
+    seen.add(key);
     return true;
   });
 }
@@ -162,7 +279,7 @@ export function frontendInstalls() {
  */
 export function installAt(dir) {
   const dist = resolve(dir);
-  return { root: dirname(dist), dist, bundle: bundleIn(dist) };
+  return installDescriptor(dist);
 }
 
 /**
@@ -220,9 +337,24 @@ export async function detectServedInstalls(installs, timeoutMs = 2000) {
  */
 export function ensureBackup(file) {
   mkdirSync(BACKUPS, { recursive: true });
-  const target = join(BACKUPS, `${basename(file)}.orig-backup`);
-  if (!existsSync(target)) copyFileSync(file, target);
-  return target;
+  const content = readFileSync(file);
+  const digest = createHash('sha256').update(content).digest('hex').slice(0, 12);
+  const parent = basename(dirname(file));
+  // Client-package bundles are all named lib/client.js, so their package name
+  // is part of the backup identity. Frontend dist artifacts keep the
+  // historical `<basename>.orig-backup` name the README and verify.mjs expect.
+  const label = parent === 'lib' ? `${basename(dirname(dirname(file)))}--${basename(file)}` : basename(file);
+  const target = join(BACKUPS, `${label}.orig-backup`);
+  if (!existsSync(target)) {
+    copyFileSync(file, target);
+    return target;
+  }
+  if (readFileSync(target).equals(content)) return target;
+  // A DSH upgrade replaced the file while a backup from an older release is
+  // still present. Keep that old copy and store this pristine one beside it.
+  const hashed = join(BACKUPS, `${label}.${digest}.orig-backup`);
+  if (!existsSync(hashed)) copyFileSync(file, hashed);
+  return hashed;
 }
 
 /**

@@ -30,7 +30,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
@@ -38,14 +38,25 @@ import {
   WHALE_PREFIX,
   WORDMARK_LETTERING_PREFIX,
   DS_BADGE_PREFIX,
+  HERO_SWIM_UP_PREFIX,
+  HERO_SWIM_DOWN_PREFIX,
+  RUNNING_WHALE_PREFIX,
+  HOME_WHALE_ATTR,
+  HOME_WHALE_ASSET,
+  brandKindOf,
+  brandCarries,
+  brandIsPatched,
   count,
+  escapeRegExp,
+  exportedLocal,
   findClosing,
+  functionSpanNamed,
   isAlreadyPatched,
   resolveBundleSymbols,
   resolvePatchedSymbols,
 } from './patch-web-brand.mjs';
-import { APP_NAME, NEUTRAL_MARK_SVG, faviconNames } from './patch-web-shell.mjs';
-import { frontendInstalls, installAt } from './resolve-frontend.mjs';
+import { APP_NAME, NEUTRAL_MARK_SVG, faviconNames, neutralIconBytes, pngIconNames } from './patch-web-shell.mjs';
+import { brandFilesOf, frontendInstalls, installAt } from './resolve-frontend.mjs';
 
 /**
  * Slice a declaration out of the bundle text by locating its source range.
@@ -65,10 +76,50 @@ function span(source, signature) {
     return source.slice(start, bodyClose + 1);
   }
   // A string-constant declaration: run to the closing quote of its literal.
-  const quote = source.indexOf('"', start);
-  const end = source.indexOf('"', quote + 1);
+  const quoteAt = source.indexOf('"', start);
+  const tickAt = source.indexOf('`', start);
+  const quote = quoteAt === -1 ? tickAt : tickAt === -1 ? quoteAt : Math.min(quoteAt, tickAt);
+  const end = quote === -1 ? -1 : source.indexOf(source[quote], quote + 1);
   if (quote === -1 || end === -1) throw new Error(`verifier: unterminated literal: ${signature}`);
   return source.slice(start, end + 1);
+}
+
+/**
+ * Slice one `const NAME=…` declaration out of the bundle, in either layout the
+ * builds use: a shared list (`const a={…},b="…"` in the frontend bundle) or
+ * separate statements (`const FISH_LOGO_VIEWBOX={…};const FISH_LOGO_PATH=\`…\``
+ * in the client-package bundles). The returned text is always a standalone
+ * `const` declaration the evaluation scope can run.
+ *
+ * @param source - bundle text.
+ * @param local - the constant's local identifier.
+ * @returns the declaration source.
+ */
+function spanConst(source, local) {
+  const direct = source.indexOf(`const ${local}=`);
+  if (direct !== -1) {
+    const valueAt = direct + `const ${local}=`.length;
+    const opener = source[valueAt];
+    if (opener === '{') {
+      const close = findClosing(source, valueAt, '{', '}');
+      return source.slice(direct, close + 1);
+    }
+    if (opener === '"' || opener === '`') {
+      const end = source.indexOf(opener, valueAt + 1);
+      if (end === -1) throw new Error(`verifier: unterminated literal: const ${local}`);
+      return source.slice(direct, end + 1);
+    }
+    throw new Error(`verifier: unexpected const value for ${local}: ${String(opener)}`);
+  }
+  // Shared-list form: `,local="…"` — re-emit it as its own declaration.
+  const listed = new RegExp(`[,;]\\s*(${escapeRegExp(local)})\\s*=`).exec(source);
+  if (listed === null) throw new Error(`verifier: anchor missing: const ${local}`);
+  const valueAt = listed.index + listed[0].length;
+  const opener = source[valueAt];
+  if (opener !== '"' && opener !== '`') throw new Error(`verifier: unexpected const value for ${local}`);
+  const end = source.indexOf(opener, valueAt + 1);
+  if (end === -1) throw new Error(`verifier: unterminated literal: ${local}`);
+  return `const ${source.slice(listed.index + 1, end + 1)}`;
 }
 
 /** Minimal React element factory mirroring the JSX-runtime contract. */
@@ -94,11 +145,15 @@ function scopePlan(source) {
   const symbols = resolvePatchedSymbols(source);
   const fishLocal = exportLocal(source, 'FishLogo');
   const wordmarkLocal = exportLocal(source, 'BrandWordmark');
+  const viewboxSpan = spanConst(source, symbols.viewboxLocal);
   const code = [
     // Bind the JSX runtime under the minified name the bundle body uses.
     `const ${symbols.jsx} = jsxRuntime;`,
-    // `FISH_LOGO_VIEWBOX` and `FISH_LOGO_PATH` are one declaration list.
-    span(source, `const ${symbols.viewboxLocal}={`),
+    // `FISH_LOGO_VIEWBOX` and `FISH_LOGO_PATH` may share one declaration list
+    // (frontend bundle) or be separate statements (client-package bundles);
+    // spanConst normalizes both to standalone declarations.
+    viewboxSpan,
+    spanConst(source, symbols.pathLocal),
     span(source, `function ${fishLocal}({`),
     span(source, `function ${wordmarkLocal}({`),
     `const { ${symbols.viewboxLocal}: viewbox, ${symbols.pathLocal}: path, ${fishLocal}: fish, ${wordmarkLocal}: wordmark } = { ${symbols.viewboxLocal}, ${symbols.pathLocal}, ${fishLocal}, ${wordmarkLocal} };`,
@@ -115,11 +170,9 @@ function scopePlan(source) {
  * @returns the local identifier.
  */
 function exportLocal(source, name) {
-  const anchor = source.indexOf(name);
-  if (anchor === -1) throw new Error(`verifier: export missing: ${name}`);
-  const match = new RegExp(`${name}\\s*:\\s*([A-Za-z_$][\\w$]*)`).exec(source.slice(anchor));
-  if (match === null) throw new Error(`verifier: export is not bound: ${name}`);
-  return match[1];
+  const local = exportedLocal(source, name);
+  if (local === null) throw new Error(`verifier: export missing or not bound: ${name}`);
+  return local;
 }
 
 /**
@@ -165,9 +218,14 @@ function strings(node, out = []) {
  * two patched logo components.
  *
  * @param source - bundle text.
+ * @param {object} [options] - per-file knobs.
+ * @param {{needle: string, expected: number|'any'}} [options.integrity] - a
+ *   package specifier that must survive the patch intact (the frontend bundle
+ *   imports the slots package; the primitives client bundle registers under
+ *   its own package id). Defaults to the frontend bundle's specifier.
  * @returns {{label: string, ok: boolean, detail: string}[]} one entry per check.
  */
-export function verifyBundle(source) {
+export function verifyBundle(source, options = {}) {
   /** @type {{label: string, ok: boolean, detail: string}[]} */
   const checks = [];
   const check = (label, ok, detail = '') => checks.push({ label, ok: Boolean(ok), detail });
@@ -192,12 +250,14 @@ export function verifyBundle(source) {
   );
   check(
     'no user-visible "DeepSeek" literal remains',
-    !/"DeepSeek/.test(source) && !/DeepSeek Harness/.test(source),
+    !/["`]DeepSeek/.test(source) && !/DeepSeek Harness/.test(source),
   );
+  const integrity = options.integrity ?? { needle: '@deepseek-ai/dsh-client-ui-slots', expected: 1 };
+  const integrityFound = count(source, integrity.needle);
   check(
     'package specifiers still intact',
-    count(source, '@deepseek-ai/dsh-client-ui-slots') === 1,
-    `found ${String(count(source, '@deepseek-ai/dsh-client-ui-slots'))}`,
+    integrity.expected === 'any' ? integrityFound >= 1 : integrityFound === integrity.expected,
+    `found ${String(integrityFound)} of ${integrity.needle}`,
   );
 
   let scope;
@@ -251,9 +311,130 @@ export function verifyBundle(source) {
 }
 
 /**
+ * The package-specifier integrity expectation for one brand file's role.
+ * The legacy frontend bundle imports the slots package; every client-package
+ * bundle imports the primitives package. The check asserts the specifier is
+ * still present so a bad rewrite cannot silently break the module graph.
+ *
+ * @param {string} kind - role from `brandKindOf`.
+ * @returns {{needle: string, expected: number|'any'}|undefined} verifier options.
+ */
+export function integrityForBrandKind(kind) {
+  if (kind === 'frontend') return undefined;
+  return { needle: '@deepseek-ai/dsh-client-ui-primitives', expected: 'any' };
+}
+
+/**
+ * Verify the conversation client bundle's hero-hover replacement.
+ *
+ * @param {string} source - patched conversation bundle text.
+ * @param {{needle: string, expected: number|'any'}} integrity - specifier check.
+ * @returns {{label: string, ok: boolean, detail: string}[]} checks.
+ */
+function verifyHeroSource(source, integrity) {
+  const checks = [];
+  const check = (label, ok, detail = '') => checks.push({ label, ok: Boolean(ok), detail });
+  check(
+    'hero whale artwork is gone',
+    count(source, HERO_SWIM_UP_PREFIX) === 0 && count(source, HERO_SWIM_DOWN_PREFIX) === 0,
+  );
+  check(
+    'hero swim paths are the neutral glyph',
+    count(source, NEUTRAL_GLYPH.path) >= 2,
+    `found ${String(count(source, NEUTRAL_GLYPH.path))}`,
+  );
+  const hero = functionSpanNamed(source, 'HeroFish');
+  check(
+    'HeroFish still draws the shared FISH_LOGO_PATH',
+    hero !== null && hero.source.includes('FISH_LOGO_PATH'),
+  );
+  checkSpecifier(checks, source, integrity);
+  return checks;
+}
+
+/**
+ * Verify the chat client bundle's running-turn replacement.
+ *
+ * @param {string} source - patched chat bundle text.
+ * @param {{needle: string, expected: number|'any'}} integrity - specifier check.
+ * @returns {{label: string, ok: boolean, detail: string}[]} checks.
+ */
+function verifyChatSource(source, integrity) {
+  const checks = [];
+  const check = (label, ok, detail = '') => checks.push({ label, ok: Boolean(ok), detail });
+  check('running whale artwork is gone', count(source, RUNNING_WHALE_PREFIX) === 0);
+  const tail = functionSpanNamed(source, 'RunningWhaleTail');
+  check(
+    'RunningWhaleTail renders the neutral glyph',
+    tail !== null && tail.source.includes(NEUTRAL_GLYPH.path) && !tail.source.includes('runningWhaleAnimated'),
+  );
+  checkSpecifier(checks, source, integrity);
+  return checks;
+}
+
+/**
+ * Verify the official-brand client bundle's home-whale replacement.
+ *
+ * @param {string} source - patched brand-official bundle text.
+ * @param {{needle: string, expected: number|'any'}} integrity - specifier check.
+ * @returns {{label: string, ok: boolean, detail: string}[]} checks.
+ */
+function verifyHomeWhaleSource(source, integrity) {
+  const checks = [];
+  const check = (label, ok, detail = '') => checks.push({ label, ok: Boolean(ok), detail });
+  check(
+    'home whale animation is gone',
+    !source.includes(HOME_WHALE_ATTR) && !source.includes(HOME_WHALE_ASSET),
+  );
+  const pixel = functionSpanNamed(source, 'PixelWhale');
+  check(
+    'PixelWhale is a passthrough',
+    pixel !== null && pixel.source.includes('return children') && !pixel.source.includes('attachPixelWhale'),
+  );
+  const attach = functionSpanNamed(source, 'attachPixelWhale');
+  check('attachPixelWhale returns NO_WHALE', attach !== null && attach.source.includes('return NO_WHALE'));
+  checkSpecifier(checks, source, integrity);
+  return checks;
+}
+
+/**
+ * Append the package-specifier integrity check.
+ *
+ * @param {{label: string, ok: boolean, detail: string}[]} checks - destination.
+ * @param {string} source - bundle text.
+ * @param {{needle: string, expected: number|'any'}} integrity - expectation.
+ */
+function checkSpecifier(checks, source, integrity) {
+  const found = count(source, integrity.needle);
+  checks.push({
+    label: 'package specifiers still intact',
+    ok: integrity.expected === 'any' ? found >= 1 : found === integrity.expected,
+    detail: `found ${String(found)} of ${integrity.needle}`,
+  });
+}
+
+/**
+ * Verify one brand-carrying bundle according to its role.
+ *
+ * @param {string} kind - role from `brandKindOf`.
+ * @param {string} source - bundle text.
+ * @param {object} [options] - verifier options; `integrity` overrides the default.
+ * @returns {{label: string, ok: boolean, detail: string}[]} checks.
+ */
+export function verifyBrandText(kind, source, options = {}) {
+  if (kind === 'frontend') return verifyBundle(source, options);
+  const integrity = options.integrity ?? { needle: '@deepseek-ai/dsh-client-ui-primitives', expected: 'any' };
+  if (kind === 'primitives') return verifyBundle(source, { ...options, integrity });
+  if (kind === 'conversation') return verifyHeroSource(source, integrity);
+  if (kind === 'chat') return verifyChatSource(source, integrity);
+  if (kind === 'brand-official') return verifyHomeWhaleSource(source, integrity);
+  return verifyBundle(source, options);
+}
+
+/**
  * Verify the shell artifacts: tab title, manifest names, favicon mark.
  *
- * @param {{html?: string|null, manifest?: string|null, favicons?: {name: string, text: string|null}[]}} texts - file contents; omit or null to skip.
+ * @param {{html?: string|null, manifest?: string|null, favicons?: {name: string, text: string|null}[], icons?: {name: string, buffer: Buffer|null}[]}} texts - file contents; omit or null to skip.
  * @returns {{label: string, ok: boolean, detail: string}[]} one entry per check.
  */
 export function verifyShell(texts) {
@@ -261,7 +442,7 @@ export function verifyShell(texts) {
   const checks = [];
   const check = (label, ok, detail = '') => checks.push({ label, ok: Boolean(ok), detail });
 
-  const { html, manifest, favicons } = texts;
+  const { html, manifest, favicons, icons } = texts;
   if (typeof html === 'string') {
     check(`index.html title is ${APP_NAME}`, html.includes(`<title>${APP_NAME}</title>`));
     check('index.html has no "DeepSeek"', !/DeepSeek/.test(html));
@@ -290,6 +471,18 @@ export function verifyShell(texts) {
     check(`${name} has no brand reference`, !/deepseek/i.test(text));
     check(`${name} matches the shipped mark`, text.trim() === NEUTRAL_MARK_SVG.trim());
   }
+  for (const { name, buffer } of icons ?? []) {
+    const expected = neutralIconBytes(name);
+    if (expected === null) {
+      check(`${name} has a neutral PNG mark`, false, 'no neutral mark shipped for this icon under rebrand/lib/marks/');
+      continue;
+    }
+    if (buffer === null || buffer === undefined) {
+      check(`${name} exists`, false, 'referenced by the shell but not found in the dist directory');
+      continue;
+    }
+    check(`${name} is the neutral mark`, Buffer.isBuffer(buffer) && buffer.equals(expected));
+  }
 
   return checks;
 }
@@ -302,25 +495,40 @@ export function verifyShell(texts) {
  */
 export function verifyInstall(install) {
   const checks = [];
-  if (install.bundle !== null && existsSync(install.bundle)) {
-    checks.push(...verifyBundle(readFileSync(install.bundle, 'utf8')));
+  // Only brand-carrying (or already-patched) files are verified as bundles: a
+  // brandless file — the DSH >= 0.3/0.4 frontend bundle, whose artwork moved
+  // into sibling client packages — has no logo components to evaluate.
+  for (const file of brandFilesOf(install)) {
+    const text = readFileSync(file, 'utf8');
+    const kind = brandKindOf(file);
+    if (!brandCarries(kind, text) && !brandIsPatched(kind, text)) {
+      checks.push({ label: `${basename(file)} carries no brand geometry`, ok: true, detail: '' });
+      continue;
+    }
+    checks.push(...verifyBrandText(kind, text, { integrity: integrityForBrandKind(kind) }));
   }
   const read = (name) => {
     const file = join(install.dist, name);
     return existsSync(file) ? readFileSync(file, 'utf8') : null;
   };
   const html = read('index.html');
+  const manifest = read('manifest.webmanifest');
   // Every favicon the dist ships *plus* every relative one the shell links by
   // name: a shell pointing at an icon this patcher never wrote must fail here
   // rather than be skipped because the file name did not match the pattern.
   // Absolute URLs are ignored — an externally hosted icon is not ours to verify.
   const linked = [...(html ?? '').matchAll(/href="(?!https?:|\/\/)[^"]*?((?:favicon|icon)[^"/]*\.svg)"/gi)].map((match) => match[1]);
   const names = [...new Set([...faviconNames(install.dist), ...linked])].sort();
+  const icons = pngIconNames(install.dist, html, manifest).map((name) => {
+    const file = join(install.dist, name);
+    return { name, buffer: existsSync(file) ? readFileSync(file) : null };
+  });
   checks.push(
     ...verifyShell({
       html,
-      manifest: read('manifest.webmanifest'),
+      manifest,
       favicons: names.map((name) => ({ name, text: read(name) })),
+      icons,
     }),
   );
   return checks;

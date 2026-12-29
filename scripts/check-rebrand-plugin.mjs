@@ -19,11 +19,11 @@
 
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { apply } from '../rebrand/lib/index.js';
-import { patchBundleText } from '../rebrand/lib/patch-web-brand.mjs';
-import { bundleIn } from '../rebrand/lib/resolve-frontend.mjs';
+import { brandCarries, brandKindOf } from '../rebrand/lib/patch-web-brand.mjs';
+import { BRAND_ACCENT_PACKAGES, brandFilesOf, installAt } from '../rebrand/lib/resolve-frontend.mjs';
 
 const source = process.argv[2];
 if (source === undefined || !existsSync(source)) {
@@ -59,15 +59,33 @@ function stubContext() {
 }
 
 /**
- * Copy the pristine dist into a fresh temp directory.
+ * Copy the pristine dist into a fresh temp directory, in a fake
+ * `node_modules/@deepseek-ai` tree. Since DSH 0.3 the brand components live in
+ * the sibling `dsh-client-ui-primitives` package, not the frontend bundle, so
+ * the sibling bundle is copied too whenever the source tree has one — a
+ * dist-only copy of a 0.3 frontend is (correctly) unrecognizable to the
+ * patcher. Older fixtures have no sibling and keep the plain layout's
+ * behavior through the same paths.
  *
  * @returns {{root: string, dist: string}} the temp root and its dist/.
  */
 function freshDist() {
   const root = mkdtempSync(join(tmpdir(), 'rebrand-plugin-'));
-  const dist = join(root, 'dist');
+  const dist = join(root, '@deepseek-ai', 'dsh-web-frontend', 'dist');
   mkdirSync(dist, { recursive: true });
   cpSync(source, dist, { recursive: true });
+  // source is `<…>/@deepseek-ai/dsh-web-frontend/dist` in a real install, or a
+  // bare temp dist in verify.mjs's fixture; only the former has siblings.
+  // Copy every brand-carrying client package so the fixture exercises the
+  // complete rebrand, not just the primitives package.
+  const scope = dirname(dirname(source));
+  for (const pkg of ['dsh-client-ui-primitives', ...BRAND_ACCENT_PACKAGES]) {
+    const src = join(scope, pkg, 'lib', 'client.js');
+    if (!existsSync(src)) continue;
+    const dest = join(root, '@deepseek-ai', pkg, 'lib', 'client.js');
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(src, dest);
+  }
   return { root, dist };
 }
 
@@ -81,15 +99,28 @@ console.log('rebrand host plugin');
 // whose whale mark the boot had silently left in place. Only the bundle can
 // say whether the work is outstanding.
 {
-  const bundle = bundleIn(source);
-  const found = bundle !== null && existsSync(bundle);
-  ok('the fixture has a bundle the patcher reads', found, bundle ?? 'no index-*.js');
+  // The brand-carrying file is the frontend bundle through DSH 0.2 and the
+  // primitives client bundle from 0.3; either may be the one that needs work.
+  const candidates = brandFilesOf(installAt(source));
+  const found = candidates.length > 0;
+  ok(
+    'the fixture has a bundle the patcher reads',
+    found,
+    candidates.join(', ') || 'no index-*.js and no primitives sibling',
+  );
   if (found) {
-    const result = patchBundleText(readFileSync(bundle, 'utf8'));
+    let needsPatch = false;
+    for (const file of candidates) {
+      try {
+        if (brandCarries(brandKindOf(file), readFileSync(file, 'utf8'))) needsPatch = true;
+      } catch {
+        // A brandless sibling (the 0.3 frontend bundle) simply is not it.
+      }
+    }
     ok(
       'the fixture still needs patching',
-      result.status === 'patched',
-      result.status === 'patched' ? '' : 'the fixture is already rebranded — it cannot test a patch',
+      needsPatch,
+      needsPatch ? '' : 'the fixture is already rebranded — it cannot test a patch',
     );
   }
 }
@@ -133,19 +164,21 @@ const first = freshDist();
 // (d) an unrecognizable frontend is reported, never thrown.
 {
   const third = freshDist();
-  // Damage the bundle the shell actually names, not a decoy beside it. The
-  // resolver reads the content hash out of `index.html` (`bundleIn`), so an
-  // extra `assets/index-<other-hash>.js` is never opened: the frontend only
-  // becomes unrecognizable when *the referenced* bundle is one this patcher
-  // cannot match. Asking the resolver which file that is keeps this fixture
-  // correct when a DSH upgrade changes the hash — a hardcoded decoy name
-  // silently stopped testing the failure path the moment the real bundle
-  // sorted ahead of it.
-  const target = bundleIn(third.dist);
-  if (target === null) {
-    ok('the fixture can identify the referenced bundle', false, 'bundleIn() returned null');
+  // Damage the bundle that actually carries the brand, not a decoy beside it.
+  // Through DSH 0.2 that is the `index-*.js` the shell names in `index.html`
+  // (`bundleIn` reads the hash from there); from 0.3 the brand lives in the
+  // primitives client bundle and damaging the frontend bundle changes nothing
+  // the patcher reads. Picking the file by "patchBundleText can patch it"
+  // keeps this fixture correct when a DSH upgrade moves the brand again — a
+  // hardcoded name silently stopped testing the failure path the moment the
+  // real bundle sorted ahead of it. Every brand file must be damaged: a
+  // brandless sibling alone is expected since 0.3, so the build only becomes
+  // unrecognizable when nothing recognizable remains.
+  const targets = brandFilesOf(installAt(third.dist));
+  if (targets.length === 0) {
+    ok('the fixture can identify the referenced bundle', false, 'no brand files found');
   } else {
-    writeFileSync(target, 'export const nothing = 1;\n');
+    for (const target of targets) writeFileSync(target, 'export const nothing = 1;\n');
   }
   const ctx = stubContext();
   let threw = null;

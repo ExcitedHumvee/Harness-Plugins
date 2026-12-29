@@ -112,11 +112,21 @@ function findClosing(source, open, opener, closer) {
  * @param name - the exported name to resolve.
  * @returns the local identifier, or null when the export is absent.
  */
-function exportedLocal(source, name) {
+export function exportedLocal(source, name) {
+  // Client-package bundles (DSH >= 0.3) assign their exports instead of an
+  // export map: `exports.FISH_LOGO_PATH=FISH_LOGO_PATH;`. Try that first — the
+  // frontend bundle's map form simply never matches it.
+  const assignment = new RegExp(`exports\\.${escapeRegExp(name)}\\s*=\\s*([A-Za-z_$][\\w$]*)`).exec(source);
+  if (assignment !== null) return assignment[1];
   const anchor = source.indexOf(name);
-  if (anchor === -1) return null;
-  const match = new RegExp(`${name}\\s*:\\s*([A-Za-z_$][\\w$]*)`).exec(source.slice(anchor));
-  return match === null ? null : match[1];
+  if (anchor !== -1) {
+    const match = new RegExp(`${escapeRegExp(name)}\\s*:\\s*([A-Za-z_$][\\w$]*)`).exec(source.slice(anchor));
+    if (match !== null) return match[1];
+  }
+  // Unminified builds keep the exported name itself as the local binding.
+  if (new RegExp(`function\\s+${escapeRegExp(name)}\\s*\\(`).test(source)) return name;
+  if (new RegExp(`(?:const|let|var)\\s+${escapeRegExp(name)}\\s*=`).test(source)) return name;
+  return null;
 }
 
 /**
@@ -197,7 +207,10 @@ function findComponent(source, signature, predicate, what) {
  * @returns the runtime identifier.
  */
 function jsxRuntimeOf(body) {
-  const match = /\b([A-Za-z_$][\w$]*)\.jsxs?\(/.exec(body);
+  // Two call shapes ship in the wild: `X.jsx(` in the minified frontend bundle
+  // and `(0,X.jsx)(` in the client-package bundles DSH >= 0.3 serves the brand
+  // from. The optional `)` covers both.
+  const match = /(?<![\w$])([A-Za-z_$][\w$]*)\.jsxs?\)?\(/.exec(body);
   if (match === null) throw new Error('anchor missing: JSX runtime call inside the wordmark component');
   return match[1];
 }
@@ -236,8 +249,9 @@ export function isAlreadyPatched(source) {
  *   whalePrefix: string,
  *   letteringPrefix: string,
  *   badgePrefix: string,
- *   wordmarkDefsPrefix: string,
+ *   wordmarkDefsPrefix: string|null,
  *   wordmarkLetteringAnchor: string,
+ *   pathQuote: string,
  * }} the resolved symbols.
  */
 export function resolveBundleSymbols(source) {
@@ -253,40 +267,51 @@ export function resolveBundleSymbols(source) {
   if (viewboxLocal === null) throw new Error(`anchor missing: export ${EXPORTS.viewbox}`);
 
   // The whale path is the value of FISH_LOGO_PATH. Its binding shape
-  // (`K6="M22.9168…`) puts the local name immediately before the literal.
-  const pathBinding = new RegExp('([A-Za-z_$][\\w$]*)\\s*=\\s*"' + escapeRegExp(WHALE_PREFIX));
+  // (`K6="M22.9168…`) puts the local name immediately before the literal. The
+  // client-package bundles DSH >= 0.3 serves the brand from use template
+  // literals instead (`` FISH_LOGO_PATH=`M22.9168…` ``), so either quote wins
+  // and the one found is handed back for the patcher to preserve.
+  const pathBinding = new RegExp('([A-Za-z_$][\\w$]*)\\s*=\\s*(["`])' + escapeRegExp(WHALE_PREFIX));
   const bindingMatch = pathBinding.exec(source);
   if (bindingMatch === null) {
     throw new Error(`anchor missing: the literal assigned to ${EXPORTS.path} (${pathLocal})`);
   }
+  const pathQuote = bindingMatch[2];
 
-  // FISH_LOGO_VIEWBOX is an object literal, usually declared beside the path in
-  // the same `const a={...},b="..."` statement.
+  // FISH_LOGO_VIEWBOX is an object literal: in the frontend bundle it is
+  // declared beside the path in the same `const a={...},b="..."` statement,
+  // and in the client-package bundles as its own `const NAME={...};`. Anchor
+  // on the resolved local name rather than taking the first geometry-shaped
+  // object in a multi-megabyte bundle.
   const viewboxMatch = new RegExp(
-    '([A-Za-z_$][\\w$]*)\\s*=\\s*\\{\\s*width\\s*:\\s*[\\d.]+\\s*,\\s*height\\s*:\\s*[\\d.]+\\s*\\}',
+    `(${escapeRegExp(viewboxLocal)})\\s*=\\s*\\{\\s*width\\s*:\\s*[\\d.]+\\s*,\\s*height\\s*:\\s*[\\d.]+\\s*\\}`,
   ).exec(source);
   if (viewboxMatch === null) throw new Error(`anchor missing: the object assigned to ${EXPORTS.viewbox}`);
-  if (viewboxMatch[1] !== viewboxLocal) {
-    throw new Error(
-      `anchor mismatch: ${EXPORTS.viewbox} resolves to ${viewboxLocal} but the geometry literal binds ${viewboxMatch[1]}`,
-    );
-  }
 
-  // The bare logo: props {size,className}, body drawing FISH_LOGO_PATH.
+  // The bare logo: props {size,className}, body drawing FISH_LOGO_PATH. The
+  // destructuring is aliased (`size:t`) in the minified frontend bundle and
+  // shorthand (`size`) in the client-package bundles; both forms match, and
+  // an absent alias resolves to the property name itself.
   const fish = findComponent(
     source,
-    /function\s+([A-Za-z_$][\w$]*)\s*\(\{\s*size\s*:\s*([\w$]+)\s*=\s*24\s*,\s*className\s*:\s*([\w$]+)\s*\}\)/,
+    /function\s+([A-Za-z_$][\w$]*)\s*\(\{\s*size(?:\s*:\s*([\w$]+))?\s*=\s*24\s*,\s*className(?:\s*:\s*([\w$]+))?\s*\}\)/,
     (body) => body.includes('d:' + pathLocal) || body.includes(`d:${pathLocal}`),
     `the ${EXPORTS.fishLogo} component drawing ${EXPORTS.path}`,
   );
 
   // The lockup: props {size,className,includeMark}, body drawing the lettering.
+  // The includeMark default is minified `!0` in the frontend bundle and the
+  // literal `true` in the client-package bundles; capture whichever shipped.
+  const wordmarkSignaturePattern =
+    /function\s+([A-Za-z_$][\w$]*)\s*\(\{\s*size(?:\s*:\s*([\w$]+))?\s*=\s*24\s*,\s*className(?:\s*:\s*([\w$]+))?\s*,\s*includeMark(?:\s*:\s*([\w$]+))?\s*=\s*(!0|true)\s*\}\)/;
   const wordmark = findComponent(
     source,
-    /function\s+([A-Za-z_$][\w$]*)\s*\(\{\s*size\s*:\s*([\w$]+)\s*=\s*24\s*,\s*className\s*:\s*([\w$]+)\s*,\s*includeMark\s*:\s*([\w$]+)\s*=\s*!0\s*\}\)/,
+    wordmarkSignaturePattern,
     (body) => body.includes(WORDMARK_LETTERING_PREFIX),
     `the ${EXPORTS.wordmark} component drawing the DeepSeek lettering`,
   );
+  const wordmarkMatch = wordmarkSignaturePattern.exec(wordmark.source);
+  const includeMarkDefault = wordmarkMatch === null ? '!0' : wordmarkMatch[5];
 
   // The export map must agree with the structural match.
   const exportedFish = exportedLocal(source, EXPORTS.fishLogo);
@@ -315,34 +340,70 @@ export function resolveBundleSymbols(source) {
   }
 
   const jsx = jsxRuntimeOf(wordmark.source);
-  if (!fish.source.includes(`${jsx}.jsx(`)) {
+  if (!fish.source.includes(`${jsx}.jsx`)) {
     throw new Error(`anchor mismatch: ${EXPORTS.fishLogo} does not use the same JSX runtime as ${EXPORTS.wordmark}`);
   }
 
-  const wordmarkDefsPrefix = `${jsx}.jsxs("defs",{children:[${jsx}.jsx("clipPath"`;
-  if (count(source, wordmarkDefsPrefix) !== 1) {
-    throw new Error(
-      `anchor missing: the wordmark <defs> clip paths (${String(count(source, wordmarkDefsPrefix))} occurrence(s))`,
-    );
+  // The wordmark's <defs> clip paths, in either call shape: the frontend
+  // bundle's `X.jsxs("defs",…X.jsx("clipPath"…` and the client-package
+  // bundles' `(0,X.jsxs)(`defs`,…(0,X.jsx)(`clipPath``. A build whose wordmark
+  // carries no clip paths at all resolves to null, and the patcher then has
+  // no defs anchor to assert.
+  const defsCandidates = [
+    `${jsx}.jsxs("defs",{children:[${jsx}.jsx("clipPath"`,
+    `(0,${jsx}.jsxs)(\`defs\`,{children:[(0,${jsx}.jsx)(\`clipPath\``,
+  ];
+  let wordmarkDefsPrefix = null;
+  for (const candidate of defsCandidates) {
+    const found = count(source, candidate);
+    if (found === 1) {
+      wordmarkDefsPrefix = candidate;
+      break;
+    }
+    if (found > 1) {
+      throw new Error(`anchor ambiguous: the wordmark <defs> clip paths appear ${String(found)} times`);
+    }
   }
+
+  const letteringCandidates = [
+    `${jsx}.jsx("path",{d:"${WORDMARK_LETTERING_PREFIX}`,
+    `(0,${jsx}.jsx)(\`path\`,{d:\`${WORDMARK_LETTERING_PREFIX}`,
+  ].filter((candidate) => count(source, candidate) === 1);
+  if (letteringCandidates.length !== 1) {
+    throw new Error('anchor missing: the wordmark lettering first path is not uniquely anchored');
+  }
+
+  // Rebuild each declaration in the exact form this build used — aliased
+  // (`size:t=24`) or shorthand (`size=24`) — so the patcher can find the
+  // original text by exact match, whatever the minifier chose.
+  const declared = (property, alias, fallback) => {
+    const name = alias === undefined ? property : alias;
+    if (name === property) return fallback === undefined ? property : `${property}=${fallback}`;
+    return fallback === undefined ? `${property}:${name}` : `${property}:${name}=${fallback}`;
+  };
+  const fishSize = fish.params[0];
+  const fishClass = fish.params[1];
+  const wordmarkSize = wordmark.params[0];
+  const wordmarkClass = wordmark.params[1];
+  const wordmarkInclude = wordmark.params[2];
 
   return {
     jsx,
     fishLogoName: fish.name,
     wordmarkName: wordmark.name,
-    // The exact declared parameter lists, so the patcher can find the original
-    // declarations without assuming the minifier's parameter names.
-    fishSignature: `function ${fish.name}({size:${fish.params[0]}=24,className:${fish.params[1]}})`,
+    fishSignature:
+      `function ${fish.name}({${declared('size', fishSize, '24')},${declared('className', fishClass)}})`,
     wordmarkSignature:
-      `function ${wordmark.name}({size:${wordmark.params[0]}=24,className:${wordmark.params[1]},` +
-      `includeMark:${wordmark.params[2]}=!0})`,
+      `function ${wordmark.name}({${declared('size', wordmarkSize, '24')},` +
+      `${declared('className', wordmarkClass)},${declared('includeMark', wordmarkInclude, includeMarkDefault)}})`,
     viewboxLocal: viewboxMatch[1],
     pathLocal: bindingMatch[1],
+    pathQuote,
     whalePrefix: WHALE_PREFIX,
     letteringPrefix: WORDMARK_LETTERING_PREFIX,
     badgePrefix: DS_BADGE_PREFIX,
     wordmarkDefsPrefix,
-    wordmarkLetteringAnchor: `${jsx}.jsx("path",{d:"${WORDMARK_LETTERING_PREFIX}`,
+    wordmarkLetteringAnchor: letteringCandidates[0],
   };
 }
 
@@ -370,7 +431,7 @@ export function resolvePatchedSymbols(source) {
     if (start === -1) continue;
     const span = functionAt(source, start);
     if (span === null) continue;
-    const match = /\b([A-Za-z_$][\w$]*)\.jsxs?\(/.exec(span.source);
+    const match = /(?<![\w$])([A-Za-z_$][\w$]*)\.jsxs?\)?\(/.exec(span.source);
     if (match !== null) {
       jsx = match[1];
       break;
@@ -394,14 +455,11 @@ export function resolvePatchedSymbols(source) {
  * @returns the local identifier, or null.
  */
 function exportedPathLocal(source) {
-  const name = EXPORTS.path;
-  const anchor = source.indexOf(name);
-  if (anchor === -1) return null;
-  const direct = new RegExp(`${name}\\s*:\\s*([A-Za-z_$][\\w$]*)`).exec(source.slice(anchor));
-  if (direct !== null) return direct[1];
+  const direct = exportedLocal(source, EXPORTS.path);
+  if (direct !== null) return direct;
   // A patched bundle may have had the export map's local inlined away; fall back
   // to the declaration that now holds the neutral glyph.
-  const neutral = new RegExp('([A-Za-z_$][\\w$]*)\\s*=\\s*"' + escapeRegExp(NEUTRAL_PATH_PREFIX)).exec(source);
+  const neutral = new RegExp('([A-Za-z_$][\\w$]*)\\s*=\\s*["`]' + escapeRegExp(NEUTRAL_PATH_PREFIX)).exec(source);
   return neutral === null ? null : neutral[1];
 }
 

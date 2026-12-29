@@ -25,12 +25,26 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
-import { patchBundleText, patchInstall } from './patch-web-brand.mjs';
-import { patchIndexHtml, patchManifest, patchShell, NEUTRAL_MARK_SVG, faviconNames } from './patch-web-shell.mjs';
-import { detectServedInstalls, frontendInstalls, installAt } from './resolve-frontend.mjs';
-import { verifyBundle, verifyShell } from './verify-web-brand.mjs';
+import {
+  brandCarries,
+  brandIsPatched,
+  brandKindOf,
+  patchBrandFile,
+  patchBrandText,
+} from './patch-web-brand.mjs';
+import {
+  NEUTRAL_MARK_SVG,
+  faviconNames,
+  neutralIconBytes,
+  patchIndexHtml,
+  patchManifest,
+  patchShell,
+  pngIconNames,
+} from './patch-web-shell.mjs';
+import { brandFilesOf, detectServedInstalls, frontendInstalls, installAt } from './resolve-frontend.mjs';
+import { integrityForBrandKind, verifyBrandText, verifyShell } from './verify-web-brand.mjs';
 
 /** The document/app name the rebrand installs. */
 export { APP_NAME } from './patch-web-shell.mjs';
@@ -64,6 +78,49 @@ function readFavicons(dist) {
 }
 
 /**
+ * Read every PNG shell icon the HTML/manifest reference.
+ *
+ * @param {string} dist - a frontend `dist` directory.
+ * @param {string|null} html - index.html text.
+ * @param {string|null} manifest - manifest text.
+ * @returns {{name: string, buffer: Buffer|null}[]} one entry per referenced icon.
+ */
+function readPngIcons(dist, html, manifest) {
+  return pngIconNames(dist, html, manifest).map((name) => {
+    const file = join(dist, name);
+    return { name, buffer: existsSync(file) ? readFileSync(file) : null };
+  });
+}
+
+/**
+ * Whether an icon's bytes are this rebrand's neutral mark.
+ *
+ * @param {string} name - icon file name.
+ * @param {Buffer|null} buffer - current icon bytes.
+ * @returns {boolean} true when the icon is the neutral mark.
+ */
+function isNeutralIcon(name, buffer) {
+  const expected = neutralIconBytes(name);
+  return buffer !== null && expected !== null && buffer.equals(expected);
+}
+
+/**
+ * Preview the post-patch icon set for `--check`: a present non-neutral icon
+ * becomes the neutral mark; a missing one stays missing so verification fails.
+ *
+ * @param {{name: string, buffer: Buffer|null}[]} icons - current icons.
+ * @returns {{name: string, buffer: Buffer|null}[]} icons as they would be after patching.
+ */
+function previewPngIcons(icons) {
+  return icons.map(({ name, buffer }) => {
+    if (buffer === null) return { name, buffer: null };
+    if (isNeutralIcon(name, buffer)) return { name, buffer };
+    const expected = neutralIconBytes(name);
+    return { name, buffer: expected ?? buffer };
+  });
+}
+
+/**
  * Whether every artifact in an install already carries this rebrand.
  *
  * Cheap on purpose: it reads the same bytes the patchers would read, but never
@@ -73,14 +130,26 @@ function readFavicons(dist) {
  * @returns {boolean} true when nothing is left to do.
  */
 export function isAlreadyPatched(install) {
-  if (install.bundle === null || !existsSync(install.bundle)) return false;
+  const files = brandFilesOf(install);
+  if (files.length === 0) return false;
 
-  const bundle = readFileSync(install.bundle, 'utf8');
-  if (patchBundleText(bundle).status !== 'already-patched') return false;
+  // Every brand file must be settled: the artwork must be gone, and a file
+  // that used to carry artwork must carry our neutral replacement. At least
+  // one file must actually be patched — an install where everything is
+  // brandless and nothing is patched is unrecognizable, not rebranded.
+  let sawPatchedBrand = false;
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8');
+    const kind = brandKindOf(file);
+    if (brandCarries(kind, text)) return false;
+    if (brandIsPatched(kind, text)) sawPatchedBrand = true;
+  }
+  if (!sawPatchedBrand) return false;
 
   const html = readIfPresent(install.dist, 'index.html');
   const manifest = readIfPresent(install.dist, 'manifest.webmanifest');
   const favicons = readFavicons(install.dist);
+  const icons = readPngIcons(install.dist, html, manifest);
 
   const htmlDone = html === null || !html.includes('DeepSeek');
   const manifestDone = manifest === null || (() => {
@@ -92,8 +161,9 @@ export function isAlreadyPatched(install) {
     }
   })();
   const faviconDone = favicons.every(({ text }) => text === null || text.includes('harness-mark-bg'));
+  const iconsDone = icons.every(({ name, buffer }) => isNeutralIcon(name, buffer));
 
-  return htmlDone && manifestDone && faviconDone;
+  return htmlDone && manifestDone && faviconDone && iconsDone;
 }
 
 /**
@@ -115,7 +185,8 @@ export function planInstall(install) {
   let status = alreadyPatched ? 'already-patched' : 'would-patch';
   let detail = '';
 
-  if (install.bundle === null || !existsSync(install.bundle)) {
+  const files = brandFilesOf(install);
+  if (files.length === 0) {
     return {
       checks: [{ label: 'bundle found', ok: false, detail: 'no index-*.js in dist/assets' }],
       status: 'unpatchable',
@@ -125,14 +196,52 @@ export function planInstall(install) {
   }
 
   try {
-    const bundleText = readFileSync(install.bundle, 'utf8');
-    const result = patchBundleText(bundleText);
-    if (result.detail !== undefined && result.detail !== '') detail = result.detail;
-    checks.push(...verifyBundle(result.source));
+    let sawBrand = false;
+    for (const file of files) {
+      const text = readFileSync(file, 'utf8');
+      const kind = brandKindOf(file);
+      if (brandCarries(kind, text)) {
+        sawBrand = true;
+        const result = patchBrandText(kind, text);
+        if (result.detail !== undefined && result.detail !== '') detail = result.detail;
+        checks.push(...verifyBrandText(kind, result.source, { integrity: integrityForBrandKind(kind) }));
+      } else if (brandIsPatched(kind, text)) {
+        sawBrand = true;
+        checks.push(...verifyBrandText(kind, text, { integrity: integrityForBrandKind(kind) }));
+      } else {
+        // Brandless in this build: this file's role carries no brand artwork
+        // here (the artwork may live in a sibling client package). Fine —
+        // provided some brand file is patchable; that is enforced after the loop.
+        checks.push({
+          label: `${basename(file)} carries no brand geometry`,
+          ok: true,
+          detail: 'nothing to patch in this file',
+        });
+      }
+    }
+    if (!sawBrand) {
+      // No file carries the brand and none is patched: this is not a build
+      // whose brand moved — it is a build the patcher cannot recognize.
+      return {
+        checks: [
+          ...checks,
+          {
+            label: 'patch could be derived',
+            ok: false,
+            detail: 'anchor missing: whale path — this frontend build has no DeepSeek whale lockup to rebrand',
+          },
+        ],
+        status: 'failed',
+        detail: 'anchor missing: whale path — this frontend build has no DeepSeek whale lockup to rebrand',
+        alreadyPatched: false,
+        recognizable: false,
+      };
+    }
 
     const html = readIfPresent(install.dist, 'index.html');
     const manifest = readIfPresent(install.dist, 'manifest.webmanifest');
     const favicons = readFavicons(install.dist);
+    const icons = readPngIcons(install.dist, html, manifest);
     const shell = patchShell(install, { checkOnly: true });
     if (shell.status === 'would-patch') status = 'would-patch';
 
@@ -147,6 +256,7 @@ export function planInstall(install) {
           name,
           text: text !== null && !text.includes('harness-mark-bg') ? NEUTRAL_MARK_SVG : text,
         })),
+        icons: previewPngIcons(icons),
       }),
     );
   } catch (error) {
@@ -157,6 +267,7 @@ export function planInstall(install) {
       status: 'failed',
       detail: error instanceof Error ? error.message : String(error),
       alreadyPatched: false,
+      recognizable: false,
     };
   }
 
@@ -193,8 +304,25 @@ export async function resolveTargets(options = {}) {
     }
   }
 
-  log('could not match a running server; using the first discovered install');
-  return { targets: installs.slice(0, 1), installs };
+  // Boot-time fallback: the probe runs before this very server is listening,
+  // so at boot it normally finds nothing to match. Picking the first
+  // discovered install would then re-target the profile's old copy — already
+  // rebranded, quietly skipped — and leave a freshly upgraded install (the
+  // common case that brought us here) unpatched until someone ran the CLI.
+  // Prefer the first install that still needs the work; when every install
+  // is already rebranded, the first discovered is the quiet no-op it was.
+  const pending = installs.find((install) => {
+    try {
+      return !isAlreadyPatched(install);
+    } catch {
+      return true; // unclassifiable counts as pending: planInstall will report it
+    }
+  });
+  const target = pending ?? installs[0];
+  log(
+    `could not match a running server; using ${pending === undefined ? 'the first discovered' : 'the first not-yet-rebranded'} install: ${target.dist}`,
+  );
+  return { targets: [target], installs };
 }
 
 /**
@@ -244,27 +372,63 @@ export async function applyRebrand(options = {}) {
       continue;
     }
 
+    if (plan.recognizable === false) {
+      // The patch could not even be derived for this build: patching would
+      // mean guessing, so refuse — loudly — and leave the install untouched.
+      failures += 1;
+      log(`install: ${install.dist}`);
+      log(`  FAIL ${plan.detail}`);
+      results.push({ dist: install.dist, status: 'failed', detail: plan.detail });
+      continue;
+    }
+
     log(`install: ${install.dist}`);
     try {
-      const bundle = patchInstall(install);
+      const brandResults = [];
+      for (const file of brandFilesOf(install)) {
+        const text = readFileSync(file, 'utf8');
+        const kind = brandKindOf(file);
+        if (brandCarries(kind, text)) {
+          brandResults.push(patchBrandFile(file));
+        } else if (brandIsPatched(kind, text)) {
+          brandResults.push({ path: file, status: 'already-patched', detail: 'nothing to do' });
+        } else {
+          brandResults.push({ path: file, status: 'skipped', detail: 'no brand geometry in this build' });
+        }
+      }
       const shell = patchShell(install);
-      log(`  bundle: ${bundle.status} — ${bundle.detail}`);
-      log(`  shell:  ${shell.status} — ${shell.detail}`);
+      for (const brand of brandResults) {
+        log(`  brand: ${brand.status} — ${brand.path}: ${brand.detail}`);
+      }
+      log(`  shell: ${shell.status} — ${shell.detail}`);
 
-      const checks = [
-        ...verifyBundle(readFileSync(install.bundle, 'utf8')),
+      const checks = [];
+      for (const file of brandFilesOf(install)) {
+        const text = readFileSync(file, 'utf8');
+        const kind = brandKindOf(file);
+        if (brandCarries(kind, text) || brandIsPatched(kind, text)) {
+          // Still carrying brand after patching: the writes above did not
+          // stick (or this file was never patched) — verify and report.
+          checks.push(...verifyBrandText(kind, text, { integrity: integrityForBrandKind(kind) }));
+        }
+      }
+      const html = readIfPresent(install.dist, 'index.html');
+      const manifest = readIfPresent(install.dist, 'manifest.webmanifest');
+      checks.push(
         ...verifyShell({
-          html: readIfPresent(install.dist, 'index.html'),
-          manifest: readIfPresent(install.dist, 'manifest.webmanifest'),
+          html,
+          manifest,
           favicons: readFavicons(install.dist),
+          icons: readPngIcons(install.dist, html, manifest),
         }),
-      ];
+      );
       for (const entry of checks) {
         if (!entry.ok) failures += 1;
         log(entry.ok ? `  ok   ${entry.label}` : `  FAIL ${entry.label}${entry.detail === '' ? '' : ` — ${entry.detail}`}`);
       }
 
-      results.push({ dist: install.dist, status: 'patched', detail: `${bundle.detail}; ${shell.detail}` });
+      const brandDetail = brandResults.map((brand) => `${basename(brand.path)}: ${brand.detail}`).join('; ');
+      results.push({ dist: install.dist, status: 'patched', detail: `${brandDetail}; ${shell.detail}` });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       failures += 1;

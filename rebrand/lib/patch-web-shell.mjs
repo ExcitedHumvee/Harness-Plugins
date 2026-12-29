@@ -31,8 +31,8 @@
  */
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { ensureBackup, frontendInstalls, installAt } from './resolve-frontend.mjs';
 
@@ -66,6 +66,74 @@ export const NEUTRAL_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="
 
 /** Marks a favicon this patcher already produced. */
 const MARK_MARKER = 'harness-mark-bg';
+
+/** Neutral PNG marks shipped with the plugin, keyed by the shell file name. */
+const NEUTRAL_PNG_ICONS = {
+  'apple-touch-icon.png': 'apple-touch-icon.png',
+  'icon-192.png': 'icon-192.png',
+  'icon-512.png': 'icon-512.png',
+  'icon-maskable-512.png': 'icon-maskable-512.png',
+};
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const MARKS_DIR = join(HERE, 'marks');
+
+/**
+ * Bytes of the neutral PNG mark for one shell icon, or null when no mark is
+ * shipped for that name. Unknown names are reported by the verifier instead of
+ * being silently left as the shipped DeepSeek whale.
+ *
+ * @param {string} name - shell icon file name (e.g. `icon-192.png`).
+ * @returns {Buffer|null} PNG bytes, or null.
+ */
+export function neutralIconBytes(name) {
+  const relative = NEUTRAL_PNG_ICONS[name];
+  if (relative === undefined) return null;
+  const file = join(MARKS_DIR, relative);
+  return existsSync(file) ? readFileSync(file) : null;
+}
+
+/**
+ * Local PNG icons the shell references from `index.html` and the web app
+ * manifest. The DSH 0.4 shell links an Apple touch icon and lists three PWA
+ * icons; older shells list only the SVG favicon, so this yields an empty list
+ * there and the patch remains backward compatible.
+ *
+ * @param {string} dist - frontend `dist/` directory.
+ * @param {string|null} [html] - index.html text; read from disk when omitted.
+ * @param {string|null} [manifest] - manifest text; read from disk when omitted.
+ * @returns {string[]} referenced PNG icon names, sorted.
+ */
+export function pngIconNames(dist, html = null, manifest = null) {
+  if (!existsSync(dist)) return [];
+  const readIfPresent = (name) => {
+    const file = join(dist, name);
+    return existsSync(file) ? readFileSync(file, 'utf8') : null;
+  };
+  const htmlText = html === null ? readIfPresent('index.html') : html;
+  const manifestText = manifest === null ? readIfPresent('manifest.webmanifest') : manifest;
+  /** @type {Set<string>} */
+  const names = new Set();
+  const add = (src) => {
+    if (typeof src !== 'string') return;
+    const clean = src.split(/[?#]/)[0];
+    if (!/\.png$/i.test(clean) || /^(?:[a-z]+:)?\/\//i.test(clean) || clean.startsWith('data:')) return;
+    const name = clean.replace(/^\.\//, '');
+    if (!name.includes('/')) names.add(name);
+  };
+  if (typeof htmlText === 'string') {
+    for (const match of htmlText.matchAll(/\b(?:href|content)="([^"]+\.png)"/gi)) add(match[1]);
+  }
+  if (typeof manifestText === 'string') {
+    try {
+      const parsed = JSON.parse(manifestText);
+      for (const icon of Array.isArray(parsed.icons) ? parsed.icons : []) add(icon?.src);
+    } catch {
+      /* the manifest verifier reports the parse failure */
+    }
+  }
+  return [...names].sort();
+}
 
 /**
  * Every favicon file a frontend `dist/` ships, in a stable order.
@@ -161,8 +229,10 @@ export function patchShell(install, options = {}) {
 
   /** @type {string[]} */
   const details = [];
-  /** @type {{file: string, text: string}[]} */
+  /** @type {{file: string, text?: string, buffer?: Buffer}[]} */
   const writes = [];
+  let htmlBefore = null;
+  let manifestBefore = null;
 
   for (const { name, rewrite } of files) {
     const file = join(install.dist, name);
@@ -171,6 +241,8 @@ export function patchShell(install, options = {}) {
       continue;
     }
     const before = readFileSync(file, 'utf8');
+    if (name === 'index.html') htmlBefore = before;
+    if (name === 'manifest.webmanifest') manifestBefore = before;
     const result = rewrite(before);
     if (result.text === before) {
       details.push(`${name}: ${result.changes.length === 0 ? 'already rebranded' : result.changes.join('; ')}`);
@@ -194,11 +266,34 @@ export function patchShell(install, options = {}) {
     }
   }
 
+  const icons = pngIconNames(install.dist, htmlBefore, manifestBefore);
+  if (icons.length === 0) {
+    details.push('icon*.png: none referenced (skipped)');
+  }
+  for (const name of icons) {
+    const icon = join(install.dist, name);
+    if (!existsSync(icon)) {
+      details.push(`${name}: not found (skipped)`);
+      continue;
+    }
+    const neutral = neutralIconBytes(name);
+    if (neutral === null) {
+      throw new Error(`no neutral PNG mark shipped for ${name} (add it under rebrand/lib/marks/)`);
+    }
+    const before = readFileSync(icon);
+    if (before.equals(neutral)) {
+      details.push(`${name}: already the neutral mark`);
+    } else {
+      details.push(`${name}: whale -> neutral H mark`);
+      writes.push({ file: icon, buffer: neutral });
+    }
+  }
+
   const changed = writes.length > 0;
   if (changed && checkOnly === false) {
     for (const write of writes) {
       ensureBackup(write.file);
-      writeFileSync(write.file, write.text);
+      writeFileSync(write.file, write.buffer ?? write.text);
     }
   }
 
