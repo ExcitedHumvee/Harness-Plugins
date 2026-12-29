@@ -280,19 +280,44 @@ window.__ModuleLoader__.load({
     /**
      * Connected variant: subscribes to the loaded conversation's node list.
      *
-     * `legacy.nodes` is the finalized conversation projection, in timeline
-     * order. Its identity changes exactly when the loaded window changes, so
-     * the derived entries are memoized on it.
+     * The durable read is the keyed snapshot — follow `order`, read each node
+     * through `nodes.get(key)`, and map the view node's `data` payload back
+     * to the content/name/args shape `buildEntries` consumes. `ChatSnapshot.
+     * legacy` carried that same list on older builds and is removed in newer
+     * ones, so it remains only as a fallback for a snapshot with no keyed
+     * store. `order` identity changes only when the visible window changes,
+     * which is what the memo keys on.
      *
      * @param props - dock entry props.
      */
     function ConnectedHistory(props) {
       const queued = props?.input?.queue;
       const pending = pendingOf(props);
-      const nodes = props.useChat((chat) => {
+      const order = props.useChat((chat) => (Array.isArray(chat?.order) ? chat.order : EMPTY_NODES));
+      const nodeStore = props.useChat((chat) => chat?.nodes ?? null);
+      const legacyNodes = props.useChat((chat) => {
         const nodes = chat?.legacy?.nodes;
         return Array.isArray(nodes) ? nodes : EMPTY_NODES;
       });
+      const nodes = react.useMemo(() => {
+        if (nodeStore !== null && typeof nodeStore.get === 'function' && order.length > 0) {
+          const derived = [];
+          for (const key of order) {
+            const node = nodeStore.get(key);
+            if (node === null || typeof node !== 'object') continue;
+            // View nodes carry their payload under `data`; a legacy-shaped
+            // node carries content/name/args at the top level instead.
+            const data = node.data !== null && typeof node.data === 'object' ? node.data : node;
+            if (node.kind === 'user' || node.kind === 'steering') {
+              derived.push({ kind: node.kind, content: data.content });
+            } else if (node.kind === 'command') {
+              derived.push({ kind: 'command', name: data.name, args: data.args });
+            }
+          }
+          return derived;
+        }
+        return legacyNodes;
+      }, [order, nodeStore, legacyNodes]);
       const entries = react.useMemo(() => buildEntries(nodes, queued, pending), [nodes, queued, pending]);
       return h(HistoryKeys, { ...props, entries });
     }

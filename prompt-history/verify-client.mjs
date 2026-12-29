@@ -260,7 +260,24 @@ let suggested = [];
 /** The draft currently in the box. */
 const box = { draft: '' };
 
-const useChatStub = (selector) => selector({ legacy: { nodes: chatNodes } });
+// A ChatSnapshot in the current keyed shape, with the legacy projection kept
+// alongside it the way DSH <= 0.3 ships both. The plugin reads order/nodes and
+// only falls back to legacy when the keyed store is absent (empty order).
+const useChatStub = (selector) =>
+  selector({
+    legacy: { nodes: chatNodes },
+    order: chatNodes.map((_, index) => `k${String(index)}`),
+    nodes: {
+      get(key) {
+        const legacyNode = chatNodes[Number(String(key).slice(1))];
+        if (legacyNode === undefined) return undefined;
+        if (legacyNode.kind === 'command') {
+          return { kind: 'command', data: { name: legacyNode.name, args: legacyNode.args } };
+        }
+        return { kind: legacyNode.kind, data: { content: legacyNode.content } };
+      },
+    },
+  });
 
 const actions = {
   setDraft(text) {
