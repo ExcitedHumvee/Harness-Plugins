@@ -1,0 +1,40 @@
+{
+  "name": "dsh-voice-dictation-fix",
+  "version": "1.0.1",
+  "private": true,
+  "description": "Makes DSH microphone dictation capture raw PCM so browser media-decoder failures (\"Unable to decode audio data\") cannot break recording",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "README.md",
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ExcitedHumvee/Harness-Plugins.git",
+    "directory": "voice-dictation-fix"
+  },
+  "license": "MIT"
+}

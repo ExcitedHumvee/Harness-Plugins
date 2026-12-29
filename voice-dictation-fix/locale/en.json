@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Voice dictation fix",
+    "description": "Records microphone audio as raw PCM so dictation keeps working when the browser cannot decode MediaRecorder output."
+  }
+}

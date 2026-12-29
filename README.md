@@ -1,7 +1,7 @@
 <h1 align="center">Harness Plugins</h1>
 
 <p align="center">
-Five plugins for the <b>DeepSeek Harness (DSH)</b> Web GUI: notification sounds when an agent finishes or needs you, a live terminal window that streams and times each command the agent runs, terminal-style prompt history in the message composer, a rebrand that removes the DeepSeek wordmark and logo, and a Command Code session header.
+Six plugins for the <b>DeepSeek Harness (DSH)</b> Web GUI: notification sounds when an agent finishes or needs you, a live terminal window that streams and times each command the agent runs, terminal-style prompt history in the message composer, a rebrand that removes the DeepSeek wordmark and logo, a Command Code session header, and a workaround for microphone dictation failing with `Unable to decode audio data`.
 </p>
 
 | Plugin | What it does | Where the work happens |
@@ -11,6 +11,7 @@ Five plugins for the <b>DeepSeek Harness (DSH)</b> Web GUI: notification sounds 
 | [`prompt-history/`](./prompt-history/README.md) | Terminal-style history in the message composer: Up and Down at the start of the line cycle through the prompts and slash commands already sent in the session | Browser (`dsh.client`) |
 | [`rebrand/`](./rebrand/README.md) | Removes the DeepSeek wordmark and logo from the shipped web frontend and renames the app to **Harness** | Host (`dsh.bundle`) |
 | [`command-code-session-id/`](./command-code-session-id/README.md) | Sends `CommandCode-Session-Id` on Command Code model calls, carrying the harness session id so the provider stops answering `session_id_required` | Host (`dsh.bundle`) |
+| [`voice-dictation-fix/`](./voice-dictation-fix/README.md) | Captures microphone audio as raw PCM and bridges it to `decodeAudioData`, so dictation no longer depends on the browser's recording decoder | Browser (`dsh.client`) |
 
 All are **bundles**: npm packages whose manifest declares `dsh.bundle`, which is
 the form DSH installs from a git repository, a tarball, npm, or a local folder.
@@ -52,6 +53,7 @@ dsh plugin --profile web add "github:ExcitedHumvee/Harness-Plugins#path:/live-te
 dsh plugin --profile web add "github:ExcitedHumvee/Harness-Plugins#path:/prompt-history"
 dsh plugin --profile web add "github:ExcitedHumvee/Harness-Plugins#path:/rebrand"
 dsh plugin --profile web add "github:ExcitedHumvee/Harness-Plugins#path:/command-code-session-id"
+dsh plugin --profile web add "github:ExcitedHumvee/Harness-Plugins#path:/voice-dictation-fix"
 ```
 
 **Restart DSH afterwards** (`dsh web`). A bundle contributes a configuration

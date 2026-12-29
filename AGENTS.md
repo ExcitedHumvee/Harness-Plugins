@@ -19,6 +19,7 @@ a failure — the failure sections say what each one means.
 | `prompt-history/` | `dsh-prompt-history` | Bundle, with a browser (`dsh.client`) half | Up/Down at the start of the message composer (or in an empty box) cycles through the prompts and slash commands already sent in the session, and Down past the newest restores the draft |
 | `rebrand/` | `dsh-rebrand` | Bundle, host-only | The DeepSeek wordmark/logo go away; title, manifest, and favicon become **Harness**, reapplied automatically at every boot |
 | `command-code-session-id/` | `dsh-command-code-session-id` | Bundle, host-only | Sends `CommandCode-Session-Id` on Command Code model calls (the harness session id), so the provider stops answering `session_id_required` |
+| `voice-dictation-fix/` | `dsh-voice-dictation-fix` | Bundle, with a browser (`dsh.client`) half | Captures microphone audio as raw PCM and bridges it to `decodeAudioData`, so dictation keeps working when the browser cannot decode `MediaRecorder` output (`Unable to decode audio data`) |
 
 All are **bundles**: npm packages whose `package.json` declares
 `dsh.bundle.patch`. DSH installs a bundle by listing it in the profile's

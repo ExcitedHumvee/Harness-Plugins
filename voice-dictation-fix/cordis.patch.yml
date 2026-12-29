@@ -1,0 +1,14 @@
+# The voice dictation fix bundle patch: the composition layer this package
+# contributes.
+#
+# A profile that lists `dsh-voice-dictation-fix` in its bundle list applies
+# this file as one layer and mounts the row below. The row names the package
+# (not a path) on purpose: Node resolution finds the installed copy, the same
+# way the shipped client-package rows resolve.
+#
+# The browser half arrives through this package's own `dsh.client` declaration
+# and `exports["./client"]`; nothing else has to be wired.
+
+- insert:
+    - id: voice-dictation-fix
+      name: dsh-voice-dictation-fix
