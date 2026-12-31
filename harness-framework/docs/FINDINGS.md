@@ -408,3 +408,30 @@ llm-pi-ai: no credential for provider route "command-code"
 
 *after* the prompt was sent, which reads like a plugin failure. The key must be
 exported under exactly the `apiKeyEnv` the route declares.
+
+### 7.9 A named Web route is admitted by the carrier **before** the handler (DSH 0.4)
+
+`live-terminal`'s snapshot route returned `401` for every authenticated poll on
+DSH 0.4.0-alpha.3, so the docked window never rendered while every other part
+of the plugin demonstrably worked (boot entry present, slots registered, gear
+opening its panel). The 401 body gave it away: `dsh web authentication
+required` is the *plugin's* refusal text, not the carrier's `unauthorized` —
+requests passed the carrier's admission and were refused by the handler's own
+re-check.
+
+The handler re-asked the Connection service via `connection.admit(req)`. From
+the plugin's inject context that call touches the inject-gated
+`connection:authentication` subservice and throws `cannot get property
+"connection:authentication" without inject`; the fail-closed catch converted
+the throw into a permanent 401, and the client's poll treats any non-200 as
+"keep the last snapshot" — which, from a cold start, is no snapshot and no
+window, with nothing in the console.
+
+Since 0.4 the carrier authorizes named routes first (`auth: 'required'` by
+default, `webserver/authorize` → Connection) and passes the admitted Peer as
+the handler's third argument. A route handler must trust that Peer (live,
+unaborted) instead of re-admitting with the raw request; the manual `admit`
+survives only as a fallback for carriers that dispatch without admitting.
+Detecting this class of failure needs the response *body*, not just the
+status: the suite's `route` round asserts status only, and both refusals are
+401.

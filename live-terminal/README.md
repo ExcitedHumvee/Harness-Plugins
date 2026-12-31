@@ -95,12 +95,14 @@ GET /dsh-live-terminal?sessionId=session-<uuid>
   →   { sessionId, active, recent, serverTime }
 ```
 
-The route asks the Connection service the same question the app's own routes ask
-(`admit`): the request authority must be trusted and the browser cookie must be
-live and unexpired. A named Web route is otherwise outside that fence, and this
-one returns command text, so it refuses with `401` rather than serving to an
-unauthenticated caller. A `sessionId` that is not `session-<uuid>` is answered
-`400`.
+The route is registered with the Web carrier's authenticated policy
+(`auth: 'required'`), so the carrier itself refuses unauthenticated callers
+before the handler runs and passes the admitted Peer to it — the same trust
+question (trusted authority, live and unexpired browser cookie) the app's own
+routes ask. The handler additionally accepts a manual Connection `admit` as a
+fallback for carriers that dispatch without admitting first, and refuses with
+`401` rather than serving command text unauthenticated when neither admits.
+A `sessionId` that is not `session-<uuid>` is answered `400`.
 
 The browser half polls that route — fast (≈350 ms) while a command runs, slowly
 (≈1.2 s) when idle — and renders the newest command. Because the stopwatch is

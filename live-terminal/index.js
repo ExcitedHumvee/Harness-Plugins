@@ -253,16 +253,31 @@ export function apply(ctx) {
         webCtx.webServer.register({
           kind: 'prefix',
           path: ROUTE_PATH,
-          handler: (req, res) => {
-            // A plain Web route is outside the app's `/api` fence, so this route
-            // would otherwise answer any local caller without the browser cookie
-            // every other route demands. Ask the Connection service the same
-            // question it asks for `/` and `/api`: a trusted authority, then a
-            // live authenticated browser Peer. Without the service (no Web
-            // carrier, or an older composition) the route refuses rather than
-            // serving command text unauthenticated.
-            const admission = admit(webCtx, req);
-            if (admission !== true) {
+          // Named routes default to authenticated (`required`) admission in
+          // the Web carrier: an unauthenticated request is refused before
+          // this handler ever runs, and an admitted one arrives with its
+          // Peer as the third handler argument.
+          auth: 'required',
+          handler: (req, res, peer) => {
+            // Prefer the Peer's admission the Web carrier already performed
+            // (`webserver/authorize` → Connection): a live, unaborted Peer
+            // here means a trusted authority and a valid browser cookie
+            // were both verified for this very request. Re-asking through
+            // `connection.admit(req)` is not equivalent on DSH 0.4+: from
+            // this plugin's context that call reaches the inject-gated
+            // `connection:authentication` subservice and throws ("cannot
+            // get property ... without inject"), which the fail-closed
+            // catch turned into a permanent 401 for every poll — the poll
+            // then never set a snapshot and the window never rendered.
+            // The manual admission remains only as the fallback for
+            // carriers that dispatch the handler without admitting first
+            // (older compositions), and still fails closed when it cannot
+            // be performed.
+            const admitted =
+              peer !== undefined && peer !== null && peer.signal?.aborted !== true
+                ? true
+                : admit(webCtx, req);
+            if (admitted !== true) {
               res.writeHead(401, {
                 'content-type': 'text/plain; charset=utf-8',
                 'cache-control': 'no-store',
